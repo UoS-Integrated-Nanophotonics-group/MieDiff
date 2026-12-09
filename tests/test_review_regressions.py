@@ -679,6 +679,7 @@ def test_nearfields_scipy_backend_chunked():
 
 # --- P3: batched GPM field evaluation -----------------------------------------
 def test_gpm_batched_fields_match_per_illumination_eval():
+    pytest.importorskip("torchgdm")
     from pymiediff.helper import tg as tgh
 
     p = pmd.Particle(mat_env=1.33, r_core=60.0, mat_core=12.0, r_shell=90.0, mat_shell=4.0)
