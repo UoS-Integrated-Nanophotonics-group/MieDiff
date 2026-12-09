@@ -144,6 +144,10 @@ Versions up to v0.12 are listed in `changelog.md` only.
 
 ### Fixed - torchgdm bridge
 
+ - `extract_GPM_sphere_miediff` failed on CUDA with a device mismatch in torchgdm's
+   `discretizer_cubic`: the dummy geometry (metadata only) was built from the CUDA radius
+   tensor. It is built from plain floats now. Extraction with a CUDA particle works end to
+   end, including gradients.
  - torchgdm 0.64 moved the GPM tools to `torchgdm.gpm`; the bridge looks there first.
  - torchgdm 0.64 GPM fits are passive and reciprocal by default, which detaches the GPM from
    the autograd graph. `extract_GPM_sphere_miediff` / `StructAutodiffMieGPM3D` now request the
@@ -177,6 +181,29 @@ Versions up to v0.12 are listed in `changelog.md` only.
    slowly.
  - `backend="torch"` runs the `pena` code for external coefficients, so it is about 2x slower
    than before for small particles (and correct for large ones).
+ - **near fields** (`pena` / `torch` backends): new field assembly. The angular functions are
+   computed once per position, the radial functions once per region and kind (directly with
+   the Peña recurrences, no `vsh_pena` calls), and the sum over orders is contracted per
+   spherical component right away. The explicit `(n_max, Np, Nk, Npos, 3)` VSH tensors are no
+   longer formed. Same fields (1e-15 relative) and gradients. 50 wavelengths x 1600 positions,
+   3 layers: forward 2.85 s -> 0.87 s, backward 1.76 s -> 0.37 s; memory without autograd
+   2.0 GB -> 0.38 GB.
+ - new `nearfields(..., chunk_size=None)`: evaluates the positions in blocks (Mie
+   coefficients once). With autograd each block is recomputed in the backward pass
+   (activation checkpointing), so the stored graph is bounded too: same example with
+   gradients, peak memory 3.9 GB -> 1.3 GB (`chunk_size=200`). The `scipy` backend splits
+   the positions as well (coefficients per block).
+ - **GPM extraction** (`extract_GPM_sphere_miediff`, `StructAutodiffMieGPM3D`): the probe sets
+   of all 72 illuminations are stacked into one position axis (rotating the probes is
+   equivalent to rotating the source), so the Mie solver runs once for all wavelengths and
+   illuminations instead of 2 x 72 times per wavelength. The incident fields at `r_gpm` are
+   evaluated analytically. Work arrays are on the particle's device (they were on the CPU).
+   10 wavelengths, 36 GPM dipoles: field evaluation 97 s -> 4.8 s, backward 76 s -> 9 s, peak
+   memory 22 GB -> 2.6 GB. New argument `chunk_size` (default: chosen from the number of
+   wavelengths and the estimated `n_max`). `_eval_mie` is replaced by `_eval_mie_all_configs`.
+ - GPM extraction evaluates the fields in double precision (it used float32 positions and
+   wavevectors). With float32, probes that the rotation maps onto the z axis had field errors
+   up to ~1e-2 relative; now < 1e-6. The GPM fit inputs are still cast to complex64.
 
 ### Infrastructure
 

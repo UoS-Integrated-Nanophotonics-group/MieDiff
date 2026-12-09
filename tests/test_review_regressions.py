@@ -592,3 +592,123 @@ def test_truncation_criterion_aliases():
     with pytest.warns(DeprecationWarning):
         old = pmd.helper.get_truncution_criteroin_pena2009(*args)
     assert old == pmd.helper.get_truncation_criterion_pena2009(*args)
+
+
+# --- P2: memory-light, chunked near fields ------------------------------------
+def _nf_setup():
+    k0 = 2 * torch.pi / torch.linspace(450.0, 800.0, 4, dtype=torch.float64)
+    r_layers = torch.tensor(
+        [[50.0, 80.0, 110.0], [30.0, 70.0, 90.0]], dtype=torch.float64
+    ).requires_grad_(True)
+    eps = torch.tensor([12.0 + 0.3j, 2.25 + 0j, -6.0 + 1.0j], dtype=torch.complex128)
+    eps_layers = eps.view(1, 3, 1).expand(2, 3, len(k0))
+    x = torch.linspace(-160.0, 160.0, 9, dtype=torch.float64)
+    X, Z = torch.meshgrid(x, x, indexing="ij")
+    r_probe = torch.stack([X.flatten(), 0.4 * X.flatten() + 3.0, Z.flatten()], -1)
+    return k0, r_layers, eps_layers, r_probe
+
+
+def test_nearfields_chunked_equals_single_block_with_gradients():
+    k0, r_layers, eps_layers, r_probe = _nf_setup()
+    kw = dict(k0=k0, r_probe=r_probe, eps_layers=eps_layers, eps_env=1.33**2)
+
+    def run(chunk_size):
+        r = r_layers.detach().clone().requires_grad_(True)
+        res = pmd.multishell.nearfields(r_layers=r, chunk_size=chunk_size, **kw)
+        loss = sum(res[key].abs().pow(2).sum() for key in ("E_t", "H_t"))
+        loss.backward()
+        return res, r.grad
+
+    ref, g_ref = run(None)
+    res, g = run(13)  # uneven blocks
+    assert ref["E_t"].shape == (2, len(k0), len(r_probe), 3)
+    for key in ref:
+        torch.testing.assert_close(res[key], ref[key], rtol=1e-12, atol=1e-12)
+    assert torch.all(torch.isfinite(g_ref))
+    torch.testing.assert_close(g, g_ref, rtol=1e-10, atol=1e-12)
+
+
+def test_nearfields_matches_vsh_pena_assembly():
+    """New per-component order sum vs. explicit VSH sums (one region)."""
+    k0, r_layers, eps_layers, _ = _nf_setup()
+    r_layers = r_layers.detach()[:1, :1]
+    eps_layers = eps_layers[:1, :1]
+    # positions outside: E_s = sum_n En (i a_n N3e - b_n M3o)
+    r_probe = torch.tensor(
+        [[150.0, 20.0, -40.0], [0.0, 130.0, 90.0], [-60.0, -70.0, 120.0]],
+        dtype=torch.float64,
+    )
+    res = pmd.multishell.nearfields(
+        k0=k0, r_probe=r_probe, r_layers=r_layers, eps_layers=eps_layers, n_max=12
+    )
+    mc = pmd.multishell.mie_coefficients(
+        k0=k0, r_layers=r_layers, eps_layers=eps_layers, n_max=12
+    )
+    r, theta, phi = pmd.helper.transform_xyz_to_spherical(*r_probe.T)
+    sh = lambda t: t.view(1, 1, 1, -1, 1)
+    M3o, M3e, N3o, N3e = special.vsh_pena(
+        12, k0.view(1, 1, -1, 1, 1), torch.ones(1, 1, 1, 1, 1, dtype=torch.complex128),
+        sh(r), sh(theta), sh(phi), kind=3,
+    )
+    n = torch.arange(1, 13).view(-1, 1, 1, 1, 1)
+    En = pmd.helper.helper.i_pow(n) * (2 * n + 1) / (n * (n + 1))
+    a = mc["a_n"].unsqueeze(-1).unsqueeze(-1)
+    b = mc["b_n"].unsqueeze(-1).unsqueeze(-1)
+    Es = (En * (1j * a * N3e - b * M3o)).sum(0)
+    Es = torch.stack(
+        pmd.helper.transform_fields_spherical_to_cartesian(
+            Es[..., 0], Es[..., 1], Es[..., 2], r, theta, phi
+        ),
+        dim=-1,
+    )
+    torch.testing.assert_close(res["E_s"], Es, rtol=1e-10, atol=1e-12)
+
+
+def test_nearfields_scipy_backend_chunked():
+    k0 = torch.tensor([0.010, 0.012], dtype=torch.float64)
+    r_probe = torch.tensor(
+        [[0.0, 0.0, 20.0], [0.0, 60.0, 10.0], [90.0, 0.0, 30.0], [10.0, 150.0, -40.0]],
+        dtype=torch.float64,
+    )
+    kw = dict(k0=k0, r_probe=r_probe, r_c=40.0, eps_c=4.0, r_s=70.0, eps_s=2.25, backend="scipy")
+    ref = pmd.multishell.nearfields(**kw)
+    res = pmd.multishell.nearfields(chunk_size=3, **kw)
+    for key in ref:
+        torch.testing.assert_close(res[key], ref[key])
+
+
+# --- P3: batched GPM field evaluation -----------------------------------------
+def test_gpm_batched_fields_match_per_illumination_eval():
+    from pymiediff.helper import tg as tgh
+
+    p = pmd.Particle(mat_env=1.33, r_core=60.0, mat_core=12.0, r_shell=90.0, mat_shell=4.0)
+    k0 = 2 * torch.pi / torch.tensor([500.0, 750.0])
+    # probes on a sphere incl. the poles (critical in float32 after rotation)
+    th = torch.linspace(0, torch.pi, 7)
+    ph = torch.linspace(0, 2 * torch.pi, 7)[:-1]
+    T, P = torch.meshgrid(th, ph, indexing="ij")
+    r_probe = 110.0 * torch.stack(
+        [torch.sin(T) * torch.cos(P), torch.sin(T) * torch.sin(P), torch.cos(T)], -1
+    ).reshape(-1, 3)
+    r_gpm = torch.tensor([[0.0, 0.0, 0.0], [20.0, -10.0, 30.0]])
+    confs = tgh.setup_plane_waves_configs(4, inc_planes=["xz", "yz", "xy"])
+    e_s, h_s, e_i, h_i = tgh._eval_mie_all_configs(
+        p, confs, k0, r_probe, r_gpm, backend="torch", chunk_size=50
+    )
+    assert e_s.shape == (2, len(confs), len(r_probe), 3)
+    assert e_i.shape == (2, len(confs), len(r_gpm), 3)
+    n_env = 1.33
+    for i, c in enumerate(confs):
+        rot = tgh._plane_wave_rotation(c["angle"], c["inc_plane"], c["polarization"], "cpu")
+        rot = rot.double()
+        for ik in range(2):
+            nf = p.get_nearfields(k0[ik].double(), r_probe.double() @ rot, backend="torch")
+            rot_c = rot.T.to(nf["E_s"].dtype)
+            torch.testing.assert_close(e_s[ik, i], nf["E_s"] @ rot_c, rtol=1e-6, atol=1e-6)
+            torch.testing.assert_close(h_s[ik, i], nf["H_s"] @ rot_c, rtol=1e-6, atol=1e-6)
+            # analytic incident wave: E = e exp(i k k.r), H = n_env (k x e) exp(...)
+            phase = torch.exp(1j * k0[ik].double() * n_env * (r_gpm.double() @ rot[:, 2]))
+            torch.testing.assert_close(e_i[ik, i], phase[:, None] * rot[:, 0].to(phase.dtype))
+            torch.testing.assert_close(
+                h_i[ik, i], n_env * phase[:, None] * rot[:, 1].to(phase.dtype)
+            )
