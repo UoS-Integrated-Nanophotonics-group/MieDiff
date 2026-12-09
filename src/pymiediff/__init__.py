@@ -90,7 +90,7 @@ numerical gradients.
 """
 
 __name__ = "pymiediff"
-__version__ = "0.14"
+__version__ = "0.15"
 __date__ = "10/06/2026"  # MM/DD/YYY
 __license__ = "GPL3"
 __status__ = "alpha"

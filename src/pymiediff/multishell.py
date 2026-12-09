@@ -332,43 +332,58 @@ def _miecoef_pena(
     m_layers = torch.sqrt(eps_layers) / n_env.unsqueeze(1)
     n_part, n_layers, n_k0 = x_layers.shape
 
-    H_a = None
-    H_b = None
+    # all recurrence arguments in one batch: z_l = m_l x_l (l = 0..L-1),
+    # z'_l = m_l x_{l-1} (l = 1..L-1) and x_L. One D1 / zeta-ratio loop for all
+    # of them instead of 2L+1 separate loops (the loops are launch bound).
+    z_curr = m_layers * x_layers  # (Np, L, Nk)
+    z_prev = m_layers[:, 1:, :] * x_layers[:, :-1, :]  # (Np, L-1, Nk)
+    xL = x_layers[:, -1, :]
+    mL = m_layers[:, -1, :]
+    z_all = torch.cat([z_curr, z_prev, xL.unsqueeze(1)], dim=1)  # (Np, 2L, Nk)
+    D1_all = special.pena_D1_n(n_max, z_all, precision=precision)
+    # zeta ratios: x_L separately, it is real for a lossless host and then
+    # takes the cheap upward recurrence (the layer arguments are often lossy)
+    z_lay = z_all[:, :-1]
+    rho_lay = special.pena_zeta_ratio_n(
+        n_max, z_lay, D1=D1_all[:, :, :-1], precision=precision
+    )
+    rho_xL = special.pena_zeta_ratio_n(
+        n_max, xL, D1=D1_all[:, :, -1], precision=precision
+    )
+    n_arr_c = torch.arange(n_max + 1, device=k.device, dtype=k.real.dtype)
+    n_arr_c = n_arr_c.view(-1, 1, 1, 1)
+    z_lay_safe = torch.where(z_lay.abs() < eps.abs(), z_lay + eps, z_lay)
+    D3_all = rho_lay - n_arr_c / z_lay_safe.unsqueeze(0)  # (n, Np, 2L-1, Nk)
 
-    # layer recursion for H^a and H^b (Peña/Pal 2009, Yang recursion)
-    for l_idx in range(n_layers):
-        ml = m_layers[:, l_idx, :]
-        xl = x_layers[:, l_idx, :]
-        z_curr = ml * xl
+    D1_curr_all, D3_curr_all = D1_all[:, :, :n_layers], D3_all[:, :, :n_layers]
+    D1_prev_all = D1_all[:, :, n_layers : 2 * n_layers - 1]
+    D3_prev_all = D3_all[:, :, n_layers : 2 * n_layers - 1]
+    D1_xL = D1_all[:, :, -1]
 
-        D1_curr = special.pena_D1_n(n_max, z_curr, precision=precision)
-        D3_curr = special.pena_D3_n(
-            n_max, z_curr, D1=D1_curr, precision=precision
-        )
-
-        if l_idx == 0:
-            H_a = D1_curr
-            H_b = D1_curr.clone()
-            continue
-
-        mlm1 = m_layers[:, l_idx - 1, :]
-        z_prev = ml * x_layers[:, l_idx - 1, :]
-        D1_prev = special.pena_D1_n(n_max, z_prev, precision=precision)
-        D3_prev = special.pena_D3_n(
-            n_max, z_prev, D1=D1_prev, precision=precision
-        )
-        Q = special.pena_Q_n(
+    if n_layers > 1:
+        # interface ratios Q_n of all interfaces in one recurrence
+        Q_all = special.pena_Q_n(
             n_max,
             z1=z_prev,
-            z2=z_curr,
-            x1=x_layers[:, l_idx - 1, :],
-            x2=x_layers[:, l_idx, :],
-            D1_z1=D1_prev,
-            D1_z2=D1_curr,
-            D3_z1=D3_prev,
-            D3_z2=D3_curr,
+            z2=z_curr[:, 1:],
+            x1=x_layers[:, :-1, :],
+            x2=x_layers[:, 1:, :],
+            D1_z1=D1_prev_all,
+            D1_z2=D1_curr_all[:, :, 1:],
+            D3_z1=D3_prev_all,
+            D3_z2=D3_curr_all[:, :, 1:],
             precision=precision,
         )
+
+    # layer recursion for H^a and H^b (Peña/Pal 2009, Yang recursion)
+    H_a = D1_curr_all[:, :, 0]
+    H_b = H_a
+    for l_idx in range(1, n_layers):
+        ml = m_layers[:, l_idx, :]
+        mlm1 = m_layers[:, l_idx - 1, :]
+        D1_curr, D3_curr = D1_curr_all[:, :, l_idx], D3_curr_all[:, :, l_idx]
+        D1_prev, D3_prev = D1_prev_all[:, :, l_idx - 1], D3_prev_all[:, :, l_idx - 1]
+        Q = Q_all[:, :, l_idx - 1]
 
         G1 = ml * H_a - mlm1 * D1_prev
         G2 = ml * H_a - mlm1 * D3_prev
@@ -390,10 +405,6 @@ def _miecoef_pena(
     # R_n = psi_n / zeta_n and rho_n = zeta_{n-1} / zeta_n (both bounded):
     #   a_n = (T^a_n R_n - R_{n-1} rho_n) / (T^a_n - rho_n)
     # This form does not need D1(x_L) either (poles at zeros of psi_n).
-    xL = x_layers[:, -1, :]
-    mL = m_layers[:, -1, :]
-    D1_xL = special.pena_D1_n(n_max, xL, precision=precision)
-    rho_xL = special.pena_zeta_ratio_n(n_max, xL, D1=D1_xL, precision=precision)
     R_xL = special._pena_psi_zeta_ratio(n_max, xL, D1_xL, rho_xL)
 
     n_arr = torch.arange(n_max + 1, device=k.device, dtype=k.real.dtype).to(dtype_c)
@@ -1144,6 +1155,7 @@ def _nearfields_layers_eval(
         return torch.einsum("npk,npkq->pkq", coef, rad * ang.unsqueeze(1).unsqueeze(1))
 
     def _radial(kind, rho):
+        # rho: (N_regions, Np, Nk, Npos), all regions in one recurrence
         if kind == 1:
             D = special.pena_D1_n(n_max, rho, precision=precision)
             rho_zn = special._pena_psi_n(n_max, rho, D)[1:]
@@ -1169,6 +1181,26 @@ def _nearfields_layers_eval(
     masks.append(r_pos > r_l_det[:, -1:])
     r_ref.append(1.5 * r_l_det[:, -1:])
 
+    # Radial arguments of all regions. The radial functions of a region are
+    # evaluated only at positions inside it; all others are replaced by a
+    # radius inside the region. zeta_n is singular at the origin, and a NaN in
+    # an unused branch still poisons gradients, so masking the output is not
+    # enough.
+    rho_reg = []
+    for li in range(L + 1):
+        r_reg = torch.where(masks[li], r_pos, r_ref[li].to(r_pos.dtype))
+        rho = k0.unsqueeze(-1) * n_medium_reg[li].unsqueeze(-1) * r_reg.unsqueeze(1)
+        rho = rho.to(dtype=dtype_c)
+        # guard only the origin (psi_n / rho is 0/0 there)
+        rho_reg.append(torch.where(rho.abs() < 1e-8, rho + 1e-8, rho))
+
+    # Regular part (kind 1) in the layers 0..L-1, outgoing part (kind 3) in
+    # the shells and outside (1..L). The core has a_0 = b_0 = 0, so it has no
+    # singular kind-3 terms. One recurrence per kind for all regions (the
+    # recurrences are launch bound, see `_miecoef_pena`).
+    rad1 = _radial(1, torch.stack(rho_reg[:L], dim=0))
+    rad3 = _radial(3, torch.stack(rho_reg[1:], dim=0))
+
     shape_out = (n_p, n_k0, n_pos)
     zero = torch.zeros(shape_out, dtype=dtype_c, device=device)
     Es_sph = [zero] * 3
@@ -1178,31 +1210,21 @@ def _nearfields_layers_eval(
         c_l, d_l = c_reg[..., li], d_reg[..., li]
         n_med = n_medium_reg[li]
 
-        # Evaluate the radial functions of this region only at positions
-        # inside it; replace all others by a radius inside the region.
-        # zeta_n is singular at the origin, and a NaN in an unused branch
-        # still poisons gradients, so masking the output is not enough.
-        r_reg = torch.where(masks[li], r_pos, r_ref[li].to(r_pos.dtype))
-        rho = k0.unsqueeze(-1) * n_med.unsqueeze(-1) * r_reg.unsqueeze(1)
-        rho = rho.to(dtype=dtype_c)
-        # guard only the origin (psi_n / rho is 0/0 there)
-        rho = torch.where(rho.abs() < 1e-8, rho + 1e-8, rho)
-
         # Field = sum_n En [alpha M_o1n + delta N_e1n] (E),
         #         sum_n En [beta  M_e1n + gamma N_o1n] (H).
         # Inner layers: regular part (kind 1), Ladutenko et al. 2017, Eq. 4.
-        # Outside and shells: outgoing part (kind 3). The core has
-        # a_0 = b_0 = 0, so it has no singular kind-3 terms.
+        # Outside and shells: outgoing part (kind 3).
         terms = []
         if li < L:
-            terms.append((1, c_l, -1j * d_l, -n_med * d_l, -1j * n_med * c_l))
+            rad = tuple(f[:, li] for f in rad1)
+            terms.append((rad, c_l, -1j * d_l, -n_med * d_l, -1j * n_med * c_l))
         if li > 0:
-            terms.append((3, -b_l, 1j * a_l, n_med * a_l, 1j * n_med * b_l))
+            rad = tuple(f[:, li - 1] for f in rad3)
+            terms.append((rad, -b_l, 1j * a_l, n_med * a_l, 1j * n_med * b_l))
 
         sE = [0, 0, 0, 0, 0]
         sH = [0, 0, 0, 0, 0]
-        for kind, alpha, delta, beta, gamma in terms:
-            zn, dzn, zn_rho = _radial(kind, rho)
+        for (zn, dzn, zn_rho), alpha, delta, beta, gamma in terms:
             alpha, delta = En * alpha, En * delta
             beta, gamma = En * beta, En * gamma
             sE[0] = sE[0] + _osum(nn1 * delta, pi_n, zn_rho)
@@ -1367,25 +1389,24 @@ def nearfields(
         c_layers[L] = c_L
         d_layers[L] = d_L
 
+        # radial functions at all interfaces in one recurrence: z_l = m_l x_l
+        # and z'_l = m_{l+1} x_l, l = 0..L-1, stacked to (Np, 2L, Nk)
+        z_in = m_ext[:, :L, :] * x_layers
+        z_out = m_ext[:, 1:, :] * x_layers
+        z_all = torch.cat([z_in, z_out], dim=1)
+        D1_all = special.pena_D1_n(n_max, z_all, precision=precision)
+        D3_all = special.pena_D3_n(n_max, z_all, D1=D1_all, precision=precision)
+        psi_all, zeta_all = special.pena_psi_zeta_n(
+            n_max, z_all, D1=D1_all, D3=D3_all, precision=precision
+        )
+
         for li in range(L - 1, -1, -1):
             ml = m_ext[:, li, :]
             mlp1 = m_ext[:, li + 1, :]
-            xl = x_layers[:, li, :]
-
-            z_l = ml * xl
-            z_lp1 = mlp1 * xl
-
-            D1_l = special.pena_D1_n(n_max, z_l, precision=precision)
-            D3_l = special.pena_D3_n(n_max, z_l, D1=D1_l, precision=precision)
-            psi_l, zeta_l = special.pena_psi_zeta_n(
-                n_max, z_l, D1=D1_l, D3=D3_l, precision=precision
-            )
-
-            D1_lp1 = special.pena_D1_n(n_max, z_lp1, precision=precision)
-            D3_lp1 = special.pena_D3_n(n_max, z_lp1, D1=D1_lp1, precision=precision)
-            psi_lp1, zeta_lp1 = special.pena_psi_zeta_n(
-                n_max, z_lp1, D1=D1_lp1, D3=D3_lp1, precision=precision
-            )
+            D1_l, D3_l = D1_all[:, :, li], D3_all[:, :, li]
+            psi_l, zeta_l = psi_all[:, :, li], zeta_all[:, :, li]
+            D1_lp1, D3_lp1 = D1_all[:, :, L + li], D3_all[:, :, L + li]
+            psi_lp1, zeta_lp1 = psi_all[:, :, L + li], zeta_all[:, :, L + li]
 
             a_nxt = a_layers[li + 1]
             b_nxt = b_layers[li + 1]

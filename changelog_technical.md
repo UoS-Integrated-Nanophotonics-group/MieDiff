@@ -4,6 +4,51 @@ The complete list of changes from v0.13 on, with measured accuracies and migrati
 For a short summary of each version see `changelog.md` (documentation page "changelog").
 Versions up to v0.12 are listed in `changelog.md` only.
 
+## [v0.15] - unreleased
+
+### Changed - performance (`pena` / `torch` backends)
+
+ - The recurrences are Python loops over the orders with a few small tensor operations each,
+   so on GPU their cost is the number of kernel launches, not the arithmetic (3 layers,
+   64 wavelengths x 200 particles: ~3800 kernel launches and 47 host syncs for 9 ms of GPU
+   work in a 139 ms call). They are now batched over layers and regions:
+   - `_miecoef_pena`: D1 of all arguments `m_l x_l`, `m_l x_{l-1}` and `x_L` in one
+     recurrence, D3 (zeta ratios) of all layer arguments in one, Q_n of all interfaces in
+     one, instead of 2L+1, 2L-1 and L-1 separate loops. `x_L` keeps its own zeta-ratio call:
+     it is real for a lossless host and then takes the upward recurrence, which needs no D1
+     (batching it with lossy layers made homogeneous spheres slower on CPU).
+   - `nearfields`: the interface radial functions (D1, D3, psi, zeta at `m_l x_l` and
+     `m_{l+1} x_l`) of all interfaces in one call (was 2 per interface), and the field
+     radial functions of all regions in one call per kind (regular part in the layers,
+     outgoing part in the shells and outside; was one call per region and kind).
+   - The denominator guards inside the recurrence loops, `where(|x| < 1e-30, x + 1e-30, x)`,
+     are now `where(x == 0, 1e-30, x)`: 2 instead of 4 kernels, same protection against
+     exact zeros (the review profile attributed ~25 % of `_miecoef_pena` CPU time to `abs`).
+     Outside the loops the guards are unchanged.
+   - `pena_Q_n` created a device tensor from the loop index in each iteration (a
+     host-to-device copy and sync per order on GPU); it uses the Python int now.
+ - Cross sections, 64 wavelengths x 200 particles (CPU / RTX 4090, ms): L = 1: 74 -> 48 /
+   49 -> 39; L = 2: 152 -> 93 / 111 -> 51; L = 3: 240 -> 112 / 169 -> 43; L = 5: 384 -> 119 /
+   303 -> 44. Near fields, 20 wavelengths x 4 particles x 1600 positions, forward + backward:
+   L = 1: 827 -> 612 / 200 -> 126; L = 3: 1798 -> 1302 / 659 -> 178. GPM extraction
+   (10 wavelengths, 36 dipoles, without the torchgdm fit), fields + backward: CPU 22 s -> 13 s,
+   CUDA 4.7 s -> 3.5 s.
+ - Results: coefficients and fields bit-identical to v0.14, gradients equal to ~1e-16 (the
+   shared recurrence start order changes the last bits). The recurrence start order is the
+   maximum over the whole batch, as before for particles and wavelengths.
+ - Not adopted: `torch.compile` of the recurrences (complex dtypes are poorly supported by
+   the compiler, and it recompiles for each `n_max`). The remaining host syncs come from the
+   data-dependent recurrence depth and the real / absorbing branch choice.
+
+### Infrastructure
+
+ - new tests: a batch of very different particles (strongly absorbing, tiny, large) gives the
+   same coefficients, near fields and gradients as each particle alone (`pena` and `torch`);
+   4-layer particle with strongly absorbing, lossless and weakly lossy layers vs scattnlay
+   (coefficients and near fields in all layers, skipped without scattnlay).
+ - `test_gpm_batched_fields_match_per_illumination_eval` skips without torchgdm (it failed
+   in the CI core job with a `NameError`).
+
 ## [v0.14] - 2026-12-09
 
 ### Fixed - Mie solver (`pena` / `torch` backends)

@@ -1,6 +1,7 @@
 import warnings
 
 import numpy as np
+import pytest
 import torch
 
 import pymiediff as pmd
@@ -82,3 +83,41 @@ def test_multilayer_pena_radiation_pattern_vs_scattnlay():
     np.testing.assert_allclose(i_per, i_per_ref, atol=2e-5, rtol=2e-5)
     np.testing.assert_allclose(i_par, i_par_ref, atol=2e-5, rtol=2e-5)
     np.testing.assert_allclose(i_unpol, i_unpol_ref, atol=2e-5, rtol=2e-5)
+
+
+def test_multilayer_mixed_absorption_coefficients_and_nearfields_vs_scattnlay():
+    """Strongly absorbing, lossless and weakly lossy layers in one particle.
+
+    The pena backend evaluates the recurrences of all layers in one batch, so
+    the absorbing (Pena D3) and the upward zeta-ratio branch are mixed there.
+    """
+    scattnlay_mod = pytest.importorskip("scattnlay")
+
+    wl0 = 600.0
+    k0 = 2 * np.pi / wl0
+    n_env = 1.33
+    r = np.array([30.0, 55.0, 80.0, 120.0])
+    n = np.array([0.3 + 3.5j, 2.5 + 0j, 0.15 + 2.8j, 1.6 + 0.02j])
+    x = k0 * n_env * r
+    m = n / n_env
+    kw = dict(
+        r_layers=torch.tensor(r),
+        eps_layers=torch.tensor(n**2),
+        eps_env=n_env**2,
+    )
+    k0_t = torch.tensor([k0], dtype=torch.float64)
+
+    _, an, bn = scattnlay_mod.scattcoeffs(x, m, 20)
+    out = pmd.multishell.mie_coefficients(k0_t, n_max=20, **kw)
+    np.testing.assert_allclose(out["a_n"][:, 0, 0].numpy(), an[:20], rtol=0, atol=1e-7)
+    np.testing.assert_allclose(out["b_n"][:, 0, 0].numpy(), bn[:20], rtol=0, atol=1e-7)
+
+    # probes in every layer and outside
+    pos = np.array(
+        [[10, 0, 20.0], [0, 40, 30], [0, 0, 70], [60, 50, 40], [0, 0, 200], [30, -20, -150]]
+    )
+    kk = k0 * n_env
+    _, E_ref, _ = scattnlay_mod.fieldnlay(x, m, kk * pos[:, 0], kk * pos[:, 1], kk * pos[:, 2])
+    nf = pmd.multishell.nearfields(k0_t, torch.tensor(pos), **kw)
+    E_t = nf["E_t"][0, 0].numpy()
+    np.testing.assert_allclose(E_t, E_ref, rtol=0, atol=1e-6 * np.abs(E_ref).max())

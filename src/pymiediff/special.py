@@ -518,7 +518,7 @@ def pena_D1_n(
     for nn in range(n_start, 0, -1):
         num = nn / z_safe
         den = D_next + num
-        den = torch.where(den.abs() < eps, den + eps, den)
+        den = torch.where(den == 0, eps, den)
         D_curr = num - 1.0 / den  # this is D_{nn-1}
         if nn - 1 <= n_max:
             D_list[nn - 1] = D_curr
@@ -662,7 +662,7 @@ def _pena_D3_absorbing(n_max, _z, D1, eps):
         t1 = (nn / z_safe) - D1[nn - 1, ...]
         t2 = (nn / z_safe) - D3_prev
         psi_zeta_curr = psi_zeta_prev * t1 * t2
-        denom = torch.where(psi_zeta_curr.abs() < eps, psi_zeta_curr + eps, psi_zeta_curr)
+        denom = torch.where(psi_zeta_curr == 0, eps, psi_zeta_curr)
         D3_curr = D1[nn, ...] + 1j / denom
         D3_list.append(D3_curr)
         psi_zeta_prev = psi_zeta_curr
@@ -736,10 +736,9 @@ def pena_Q_n(
     x2_safe = torch.where(_x2.abs() < eps, _x2 + eps, _x2)
     x_ratio_sq = (_x1 / x2_safe) ** 2
     for nn in range(1, n_max + 1):
-        n_c = torch.as_tensor(nn, dtype=dtype_c, device=_z1.device)
-        num = (_z2 * D1_z2[nn, ...] + n_c) * (n_c - _z2 * D3_z2[nn - 1, ...])
-        den = (_z1 * D1_z1[nn, ...] + n_c) * (n_c - _z1 * D3_z1[nn - 1, ...])
-        den = torch.where(den.abs() < eps, den + eps, den)
+        num = (_z2 * D1_z2[nn, ...] + nn) * (nn - _z2 * D3_z2[nn - 1, ...])
+        den = (_z1 * D1_z1[nn, ...] + nn) * (nn - _z1 * D3_z1[nn - 1, ...])
+        den = torch.where(den == 0, eps, den)
         Q_curr = Q_prev * x_ratio_sq * (num / den)
         Q_list.append(Q_curr)
         Q_prev = Q_curr
@@ -847,7 +846,7 @@ def _zeta_ratio_upward(n_max, z, eps=1e-30):
     rho_list = [rho]
     for nn in range(1, n_max + 1):
         inv = ((2 * nn - 1) / z_safe) - rho
-        inv = torch.where(inv.abs() < eps, inv + eps, inv)
+        inv = torch.where(inv == 0, eps, inv)
         rho = 1.0 / inv
         rho_list.append(rho)
     return torch.stack(rho_list, dim=0)
@@ -871,7 +870,7 @@ def _pena_psi_zeta_ratio(n_max, z, D1, rho, eps=1e-30):
     for nn in range(1, n_max + 1):
         frozen = zeta.detach().abs() > big
         rho_n = rho[nn, ...]
-        rho_n = torch.where(rho_n.abs() < eps, rho_n + eps, rho_n)
+        rho_n = torch.where(rho_n == 0, eps, rho_n)
         zeta = torch.where(frozen, zeta, zeta / rho_n)
         huge = zeta.detach().abs() > big
         zeta_safe = torch.where(huge, one, zeta)

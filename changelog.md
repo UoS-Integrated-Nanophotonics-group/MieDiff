@@ -3,6 +3,15 @@
 Short summary of the most important changes. The complete list with technical details (from
 v0.13 on) is in `changelog_technical.md` (documentation page "changelog - technical details").
 
+## [v0.15] - unreleased
+
+### Changed
+
+ - multilayer Mie coefficients and near fields are faster, most on GPU, and the run time
+   hardly grows with the number of layers (3 layers: cross sections ~2x faster on CPU and
+   ~4x on GPU, near fields ~1.3x on CPU and ~3.7x on GPU; 5 layers: cross sections ~7x on
+   GPU). Same results.
+
 ## [v0.14] - 2026-12-09
 
 ### Fixed

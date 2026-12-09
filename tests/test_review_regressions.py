@@ -713,3 +713,51 @@ def test_gpm_batched_fields_match_per_illumination_eval():
             torch.testing.assert_close(
                 h_i[ik, i], n_env * phase[:, None] * rot[:, 1].to(phase.dtype)
             )
+
+
+# --- P5: recurrences batched over layers and regions
+
+
+@pytest.mark.parametrize("backend", ["pena", "torch"])
+def test_batched_particles_equal_single_particle_evaluations(backend):
+    """Recurrence depth and branches are shared by the whole batch (P5).
+
+    Very different particles (strongly absorbing, lossless, tiny, large) must
+    give the same coefficients, near fields and gradients in one batch as
+    alone.
+    """
+    k0 = 2 * torch.pi / torch.tensor([450.0, 700.0], dtype=torch.float64)
+    r = torch.tensor([[40.0, 70.0], [5.0, 8.0], [150.0, 260.0]], dtype=torch.float64)
+    eps = torch.tensor(
+        [[(0.2 + 4.0j) ** 2, 2.25], [12.0 + 0.0j, (1.5 + 0.1j) ** 2], [4.0 + 0.0j, 16.0 + 0.5j]],
+        dtype=torch.complex128,
+    )
+    pos = torch.tensor(
+        [[0, 0, 3.0], [20, 0, 30], [0, 50, 50], [100, 0, 150], [0, 0, 400.0]],
+        dtype=torch.float64,
+    )
+    eps_env = 1.44
+
+    def run(r_, eps_):
+        r_ = r_.clone().requires_grad_(True)
+        coef = pmd.multishell.mie_coefficients(
+            k0, r_layers=r_, eps_layers=eps_, eps_env=eps_env, backend=backend, n_max=25
+        )
+        nf = pmd.multishell.nearfields(
+            k0, pos, r_layers=r_, eps_layers=eps_, eps_env=eps_env, backend=backend,
+            n_max=25,
+        )
+        loss = coef["a_n"].abs().sum() + nf["E_t"].abs().pow(2).sum()
+        (grad,) = torch.autograd.grad(loss, r_)
+        return coef["a_n"].detach(), coef["b_n"].detach(), nf["E_t"].detach(), grad
+
+    batch = run(r, eps)
+    for i in range(r.shape[0]):
+        single = run(r[i : i + 1], eps[i : i + 1])
+        for name, x_b, x_s in zip(("a_n", "b_n", "E_t"), batch[:3], single[:3]):
+            x_b = x_b[i : i + 1] if name == "E_t" else x_b[:, i : i + 1]
+            scale = x_s.abs().max()
+            torch.testing.assert_close(x_b, x_s, rtol=0, atol=1e-10 * scale)
+        torch.testing.assert_close(
+            batch[3][i : i + 1], single[3], rtol=1e-8, atol=1e-12 * single[3].abs().max()
+        )
