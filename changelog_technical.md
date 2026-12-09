@@ -97,6 +97,50 @@ Versions up to v0.12 are listed in `changelog.md` only.
  - a wavelength outside the tabulated range (constant extrapolation of the closest data
    point) or outside a Sellmeier model's validity range now gives one `UserWarning` per
    material instance. `wl_range` is a list of python floats for both model types.
+ - `list_available_materials(verbose=True)` raised `TypeError` (`pathlib.Path` of a list); it
+   now prints `name: file` for each entry.
+ - `plot_epsilon` / `plot_refractive_index` imported the non-existent
+   `pymiediff.helper.plotting` (`ModuleNotFoundError`). The axes helper now lives in
+   `materials.mat`, and both functions draw into the current axes (new figure and
+   `plt.show()` only if no figure is open).
+ - `MatDatabase("")` printed the material list and returned a half-initialised object
+   (`del self` has no effect in `__init__`); it now raises `ValueError` with the list.
+ - refractiveindex.info formulas other than 1 (Sellmeier) were accepted and only failed at
+   the first evaluation; they now raise `ValueError` in `__init__`. A formula entry without
+   `range` / `wavelength_range` raised `KeyError`; its validity range is now `[0, inf)`.
+ - `Particle` did not recognise numpy scalars other than `float32` / `float64`
+   (`np.complex128`, `np.float16`, ...) or 0-d numpy arrays as constant materials and failed
+   with `AttributeError: set_device`. Detection now uses
+   `isinstance(mat, (numbers.Number, torch.Tensor, np.generic, np.ndarray))`.
+
+### Fixed - API robustness
+
+ - `special.bessel2ndDer` (used in the backward pass of the `scipy` backend's `sph_jn_der` /
+   `sph_yn_der`) wrote `1e-10` into `z == 0` entries of the caller's input tensor (the numpy
+   view shares memory). It now works on a copy. The `np.nan_to_num` that hid NaN results is
+   removed.
+ - `special.pi_tau` used `.view`, which fails for non-contiguous input (e.g. a transposed
+   angle grid); it now uses `.reshape`.
+ - `multishell.angular_scattering`: `theta` can be a python list / numpy array (converted in
+   the solver precision; tensors keep their dtype), and `pol_degree` is 0 instead of NaN
+   where `i_per + i_par = 0` (e.g. a particle index-matched to the environment). The NaN
+   guard is gradient-safe.
+ - ambiguous permittivity shapes now give a `UserWarning` instead of silently picking one
+   interpretation (behaviour unchanged): 2D `eps_layers` when `N_part == L == len(k0) > 1`
+   (read as `(N_part, L)`), and 1D legacy `eps_c` when `N_part == len(k0) > 1` (read as one
+   constant permittivity per particle). Pass 3D / 2D arrays to avoid the warning.
+
+### Changed - API
+
+ - `helper.get_truncution_criteroin_wiscombe` / `_pena2009` are renamed to
+   `get_truncation_criterion_wiscombe` / `get_truncation_criterion_pena2009`. The misspelled
+   names remain as deprecated aliases (`DeprecationWarning`).
+ - removed unused, broken work-in-progress functions from `special`: `D1n_torch`,
+   `D3n_torch`, `Ql_torch` (wrong Q_0, hard-coded orders), `psi_torch_logdir`,
+   `xi_torch_logdir` (no return value) and `_expand_n_z_l`. They are superseded by the
+   `pena_*` functions.
+ - documented: the `scipy` backend supports first derivatives only (`once_differentiable`,
+   no Hessians / double backward).
 
 ### Fixed - torchgdm bridge
 
@@ -145,7 +189,7 @@ Versions up to v0.12 are listed in `changelog.md` only.
    passes in a clean Python 3.9 environment (torch 2.8 CPU, numpy 2.0, scipy 1.13) without
    optional dependencies: 81 passed, 21 skipped.
  - new `tests/test_review_regressions.py`: regression tests for all fixes above (CUDA tests
-   are skipped without a GPU).
+   are skipped without a GPU), and for the materials / API fixes.
  - two changelogs: `changelog.md` (short) and `changelog_technical.md` (this file), both in
    the documentation.
 

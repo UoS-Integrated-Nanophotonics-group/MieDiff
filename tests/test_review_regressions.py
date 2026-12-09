@@ -5,8 +5,11 @@ T2  pena near fields wrong far from the particle (same cause, rho >> n_max)
 T4  torch backend: j_n wrong for large |z| (capped depth) and at z = k*pi
 T5  pena near fields: NaN at the origin and NaN gradients
 P1  pena truncation added the +15 recurrence margin to the series order
+T6-T15, P4  see the sections below
 --  psi_1 / zeta at zeros of psi_0 (x = pi) and zeta_0 cancellation at large Im z
 """
+
+import warnings
 
 import numpy as np
 import pytest
@@ -80,7 +83,7 @@ def test_pena_truncation_without_recurrence_margin():
     k0 = torch.tensor([[2 * np.pi / 500.0]], dtype=torch.float64)
     r = torch.tensor([[200.0]], dtype=torch.float64)
     eps = torch.tensor([[[16.0 + 0.1j]]], dtype=torch.complex128)
-    n_max = pmd.helper.get_truncution_criteroin_pena2009(k0, r, eps, torch.ones_like(k0))
+    n_max = pmd.helper.get_truncation_criterion_pena2009(k0, r, eps, torch.ones_like(k0))
     assert n_max == int(np.ceil(4.0 * 2 * np.pi / 500.0 * 200.0 + 1e-12))  # |m x| dominates
     # and the result is converged
     wl = torch.linspace(400, 1200, 201, dtype=torch.float64)
@@ -449,3 +452,143 @@ def test_gpm_structure_copy_matches_separate_structures():
 
     with pytest.raises(TypeError, match="r_gpm"):
         pmd.helper.tg.StructAutodiffMieGPM3D(particle(), wavelengths=wl)
+
+
+# --- T9: materials small bugs ------------------------------------------------
+def test_list_available_materials_verbose(capsys):
+    names = pmd.materials.list_available_materials(verbose=True)
+    out = capsys.readouterr().out
+    assert "si" in names
+    assert ".yml" in out
+
+
+def test_material_plot_helpers_run():
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    mat = pmd.materials.MatDatabase("Si")
+    wl = torch.linspace(500, 1000, 20)
+    mat.plot_epsilon(wl)
+    mat.plot_refractive_index(wl)
+    plt.close("all")
+
+
+def test_material_database_empty_name_raises():
+    with pytest.raises(ValueError, match="No material specified"):
+        pmd.materials.MatDatabase("")
+
+
+def _write_formula_yaml(path, formula, with_range=True):
+    rng = "\n    wavelength_range: 0.3 2.0" if with_range else ""
+    path.write_text(
+        "DATA:\n  - type: formula {}{}\n    coefficients: 0 1.0 0.1\n".format(
+            formula, rng
+        )
+    )
+
+
+def test_material_formula_validation(tmp_path):
+    f_unsupported = tmp_path / "unsupported.yml"
+    _write_formula_yaml(f_unsupported, 2)
+    with pytest.raises(ValueError, match="formula 2 not supported"):
+        pmd.materials.MatDatabase(yaml_file=str(f_unsupported))
+
+    # Sellmeier without validity range: valid everywhere, no KeyError/warning
+    f_norange = tmp_path / "norange.yml"
+    _write_formula_yaml(f_norange, 1, with_range=False)
+    mat = pmd.materials.MatDatabase(yaml_file=str(f_norange))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        eps = mat.get_epsilon(torch.tensor([500.0, 5000.0]))
+    wl_mu_sq = torch.tensor([0.5, 5.0], dtype=torch.float64) ** 2
+    torch.testing.assert_close(eps.real, 1 + 1.0 * wl_mu_sq / (wl_mu_sq - 0.01))
+
+
+@pytest.mark.parametrize(
+    "mat",
+    [np.complex128(2.0 + 0.1j), np.float16(2.0), np.array(2.0), np.array(2.0 + 0.1j)],
+)
+def test_particle_accepts_numpy_scalar_materials(mat):
+    p = pmd.Particle(r_layers=[60.0], mat_layers=[mat], mat_env=np.float64(1.0))
+    cs = p.get_cross_sections(torch.tensor([2 * np.pi / 600.0], dtype=torch.float64))
+    ref = pmd.Particle(r_layers=[60.0], mat_layers=[complex(mat)], mat_env=1.0)
+    cs_ref = ref.get_cross_sections(torch.tensor([2 * np.pi / 600.0], dtype=torch.float64))
+    torch.testing.assert_close(cs["q_ext"], cs_ref["q_ext"])
+
+
+# --- T10: bessel2ndDer must not write into the caller's tensor ----------------
+@pytest.mark.parametrize("fn", [special.sph_jn_der, special.sph_yn_der])
+def test_bessel_second_derivative_does_not_mutate_input(fn):
+    z = torch.tensor([0.0, 1.5, 3.0], dtype=torch.float64, requires_grad=True)
+    z_before = z.detach().clone()
+    out = fn(torch.tensor(2), z)
+    out = torch.where(torch.isfinite(out), out, torch.zeros_like(out))
+    out.real.sum().backward()
+    torch.testing.assert_close(z.detach(), z_before)
+
+
+# --- T12: API robustness ------------------------------------------------------
+def test_pi_tau_non_contiguous_input():
+    theta = torch.linspace(0.1, 3.0, 12, dtype=torch.float64).reshape(3, 4).T
+    assert not theta.is_contiguous()
+    pi, tau = special.pi_tau(5, torch.cos(theta))
+    pi_ref, tau_ref = special.pi_tau(5, torch.cos(theta.contiguous()))
+    torch.testing.assert_close(pi, pi_ref)
+    torch.testing.assert_close(tau, tau_ref)
+
+
+def test_angular_scattering_list_theta_and_zero_intensity():
+    k0 = torch.tensor([2 * np.pi / 600.0], dtype=torch.float64)
+    theta = [0.0, 1.0, 2.0, np.pi]
+    # particle index equals the environment: no scattering at all
+    res = pmd.multishell.angular_scattering(
+        k0, theta, r_layers=[80.0], eps_layers=[2.25], eps_env=2.25
+    )
+    assert torch.all(torch.isfinite(res["pol_degree"]))
+    assert torch.all(res["pol_degree"] == 0)
+
+    res = pmd.multishell.angular_scattering(
+        k0, theta, r_layers=[80.0], eps_layers=[4.0]
+    )
+    assert res["theta"].dtype == torch.float64
+    assert torch.all(torch.isfinite(res["pol_degree"]))
+
+
+def test_ambiguous_eps_layers_shape_warns():
+    k0 = torch.tensor([0.010, 0.011], dtype=torch.float64)
+    r = torch.tensor([[40.0, 60.0], [50.0, 70.0]], dtype=torch.float64)
+    eps = torch.tensor([[4.0, 2.0], [3.0, 2.5]], dtype=torch.complex128)
+    with pytest.warns(UserWarning, match="Ambiguous 2D `eps_layers`"):
+        pmd.multishell.cross_sections(k0, r_layers=r, eps_layers=eps)
+
+    # unambiguous: no warning
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        pmd.multishell.cross_sections(k0[:1], r_layers=r, eps_layers=eps)
+
+
+def test_ambiguous_legacy_eps_c_warns():
+    k0 = torch.tensor([0.010, 0.011], dtype=torch.float64)
+    r_c = torch.tensor([40.0, 50.0], dtype=torch.float64)
+    eps_c = torch.tensor([4.0, 3.0], dtype=torch.complex128)
+    with pytest.warns(UserWarning, match="Ambiguous 1D `eps_c`"):
+        pmd.multishell.cross_sections(k0, r_c=r_c, eps_c=eps_c)
+
+
+# --- T15: correctly spelled truncation helpers --------------------------------
+def test_truncation_criterion_aliases():
+    ka = torch.tensor([3.0])
+    with pytest.warns(DeprecationWarning, match="get_truncation_criterion_wiscombe"):
+        old = pmd.helper.get_truncution_criteroin_wiscombe(ka)
+    assert old == pmd.helper.get_truncation_criterion_wiscombe(ka)
+
+    args = (
+        torch.tensor([[0.01]], dtype=torch.float64),  # (1, N_k0)
+        torch.tensor([[50.0]], dtype=torch.float64),  # (N_part, L)
+        torch.tensor([[[4.0]]], dtype=torch.complex128),  # (N_part, L, N_k0)
+        torch.tensor([[1.0]], dtype=torch.float64),  # (1, N_k0)
+    )
+    with pytest.warns(DeprecationWarning):
+        old = pmd.helper.get_truncution_criteroin_pena2009(*args)
+    assert old == pmd.helper.get_truncation_criterion_pena2009(*args)

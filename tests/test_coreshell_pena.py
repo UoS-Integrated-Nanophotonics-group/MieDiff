@@ -83,7 +83,7 @@ def test_pena_auto_nmax_uses_pena2009_rule():
     )
 
     # inputs arrive broadcasted in the output dict; use these for exact comparison
-    expected = pmd.helper.get_truncution_criteroin_pena2009(
+    expected = pmd.helper.get_truncation_criterion_pena2009(
         k0=out["k0"],
         r_layers=out["r_layers"],
         eps_layers=out["eps_layers"],

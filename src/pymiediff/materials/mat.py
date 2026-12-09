@@ -35,7 +35,7 @@ def list_available_materials(verbose=False):
     """Return all keys for the database materials"""
     if verbose:
         for f in REFINDEX_DATA:
-            print("{}: ".format(f, pathlib.Path(REFINDEX_DATA[f]).name))
+            print("{}: {}".format(f, pathlib.Path(REFINDEX_DATA[f][0]).name))
     return [f for f in REFINDEX_DATA]
 
 
@@ -60,13 +60,29 @@ def _load_tabulated(dat_str):
 def _load_formula(dat_str):
     model_type = int((dat_str["type"].split())[1])
     coeff = [float(s) for s in dat_str["coefficients"].split()]
+
+    # validity range (convert to nm). no range given: assume valid everywhere
+    wl_range = [0.0, float("inf")]
     for k in ["range", "wavelength_range"]:
         if k in dat_str:
+            wl_range = [1e3 * float(v) for v in dat_str[k].split()[:2]]
             break
-    # validity range (convert to nm)
-    wl_range = [1e3 * float(dat_str[k].split()[0]), 1e3 * float(dat_str[k].split()[1])]
 
     return model_type, wl_range, coeff
+
+
+def _get_axis_existing_or_new_axes():
+    """return current matplotlib axes, create a figure if none exists
+
+    Returns:
+        tuple: (axes, show), `show` is True if a new figure was created
+    """
+    import matplotlib.pyplot as plt
+
+    show = len(plt.get_fignums()) == 0
+    if show:
+        plt.figure()
+    return plt.gca(), show
 
 
 # --- material defining base class
@@ -96,10 +112,8 @@ class MaterialBase:
 
         Args:
             wavelengths (torch.Tensor, optional): wavelengths to evaluate. Defaults to torch.linspace(400, 1400, 100).
-            tensor_comp (list, optional): permittivity tensor component indices. Defaults to [0, 0].
         """
         import matplotlib.pyplot as plt
-        from pymiediff.helper.plotting import _get_axis_existing_or_new_axes
         from pymiediff.helper import detach_tensor
 
         eps = self.get_epsilon(wavelengths)
@@ -107,20 +121,20 @@ class MaterialBase:
         # plot
         ax, show = _get_axis_existing_or_new_axes()
 
-        plt.title("epsilon - '{}'".format(self.__name__))
-        plt.plot(
+        ax.set_title("epsilon - '{}'".format(self.__name__))
+        ax.plot(
             detach_tensor(wavelengths),
             detach_tensor(eps.real),
             label=r"Re($\epsilon$)",
         )
-        plt.plot(
+        ax.plot(
             detach_tensor(wavelengths),
             detach_tensor(eps.imag),
             label=r"Im($\epsilon$)",
         )
-        plt.legend()
-        plt.xlabel("wavelength (nm)")
-        plt.ylabel("permittivity")
+        ax.legend()
+        ax.set_xlabel("wavelength (nm)")
+        ax.set_ylabel("permittivity")
 
         if show:
             plt.show()
@@ -130,32 +144,29 @@ class MaterialBase:
 
         Args:
             wavelengths (torch.Tensor, optional): wavelengths to evaluate. Defaults to torch.linspace(400, 1400, 100).
-            tensor_comp (list, optional): refractive index tensor component indices. Defaults to [0, 0].
         """
         import matplotlib.pyplot as plt
-        from pymiediff.helper.plotting import _get_axis_existing_or_new_axes
         from pymiediff.helper import detach_tensor
-        
 
         n_mat = self.get_epsilon(wavelengths) ** 0.5
 
         # plot
         ax, show = _get_axis_existing_or_new_axes()
 
-        plt.title("ref. index - '{}'".format(self.__name__))
-        plt.plot(
+        ax.set_title("ref. index - '{}'".format(self.__name__))
+        ax.plot(
             detach_tensor(wavelengths),
             detach_tensor(n_mat.real),
             label="n",
         )
-        plt.plot(
+        ax.plot(
             detach_tensor(wavelengths),
             detach_tensor(n_mat.imag),
             label="k",
         )
-        plt.legend()
-        plt.xlabel("wavelength (nm)")
-        plt.ylabel("refractive index")
+        ax.legend()
+        ax.set_xlabel("wavelength (nm)")
+        ax.set_ylabel("refractive index")
 
         if show:
             plt.show()
@@ -200,10 +211,10 @@ class MatConstant(MaterialBase):
         """dispersionless, constant permittivity function
 
         Args:
-            wavelength (float): in nm
+            wavelength (float or torch.Tensor): in nm, scalar or 1D
 
         Returns:
-            torch.Tensor: (3,3) complex permittivity tensor at `wavelength`
+            torch.Tensor: complex permittivity at `wavelength` (complex128)
         """
         ones = 1.0
         wavelength = torch.as_tensor(wavelength, device=self.device)
@@ -267,11 +278,11 @@ class MatDatabase(MaterialBase):
         super().__init__(device=device)
 
         if (name == "") and (yaml_file is None):
-            print("No material specified. Available materials in database: ")
-            for k in REFINDEX_DATA:
-                print("     - '{}'".format(k))
-            del self
-            return
+            raise ValueError(
+                "No material specified. Available materials in database: {}".format(
+                    list(REFINDEX_DATA.keys())
+                )
+            )
         if (yaml_file is None) and (name.lower() not in REFINDEX_DATA):
             raise ValueError(
                 "'{}': Unknown material. Available materials in database: {}".format(
@@ -323,8 +334,14 @@ class MatDatabase(MaterialBase):
         # - Sellmeier
         elif self.type.split()[0] == "formula":
             self.model_type, self.wl_range, self.coeff = _load_formula(dat)
-            if self.model_type == 1:
-                self.model_type = "sellmeier"
+            if self.model_type != 1:
+                raise ValueError(
+                    "'{}': refractiveindex.info formula {} not supported. "
+                    "Only formula 1 (Sellmeier) is implemented.".format(
+                        self.__name__, self.model_type
+                    )
+                )
+            self.model_type = "sellmeier"
         else:
             raise ValueError(
                 "refractiveindex.info data type '{}' not implemented yet.".format(

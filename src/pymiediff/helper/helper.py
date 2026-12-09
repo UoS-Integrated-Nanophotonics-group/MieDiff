@@ -13,11 +13,32 @@ inputs directly and preserve PyTorch dtypes/devices where possible.
 Examples
 --------
 >>> import torch
->>> from pymiediff.helper.helper import get_truncution_criteroin_wiscombe
->>> get_truncution_criteroin_wiscombe(torch.tensor([3.0]))
+>>> from pymiediff.helper.helper import get_truncation_criterion_wiscombe
+>>> get_truncation_criterion_wiscombe(torch.tensor([3.0]))
 10
 """
+import functools
+import warnings
+
 import torch
+
+
+def _deprecated_alias(func, old_name):
+    """Wrap `func` under its old (misspelled) name with a DeprecationWarning."""
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        warnings.warn(
+            "`{}` is deprecated, use `{}` instead.".format(old_name, func.__name__),
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return func(*args, **kwargs)
+
+    wrapper.__name__ = old_name
+    wrapper.__qualname__ = old_name
+    wrapper.__doc__ = "Deprecated alias of :func:`{}`.".format(func.__name__)
+    return wrapper
 
 
 def detach_tensor(args, item=False):
@@ -45,7 +66,7 @@ def detach_tensor(args, item=False):
         return args.detach().cpu().numpy()
 
 
-def get_truncution_criteroin_wiscombe(ka):
+def get_truncation_criterion_wiscombe(ka):
     """Estimate ``n_max`` with Wiscombe's truncation criterion.
 
     Parameters
@@ -75,7 +96,7 @@ def get_truncution_criteroin_wiscombe(ka):
     return n_max
 
 
-def get_truncution_criteroin_pena2009(k0, r_layers, eps_layers, eps_env):
+def get_truncation_criterion_pena2009(k0, r_layers, eps_layers, eps_env):
     """Peña/Pal (2009) truncation criterion for multilayer spheres.
 
     Parameters
@@ -402,3 +423,12 @@ def _squeeze_dimensions(results_dict):
         if type(results_dict[k]) == torch.Tensor:
             results_dict[k] = results_dict[k].squeeze()
     return results_dict
+
+
+# deprecated misspelled names (pymiediff <= 0.14)
+get_truncution_criteroin_wiscombe = _deprecated_alias(
+    get_truncation_criterion_wiscombe, "get_truncution_criteroin_wiscombe"
+)
+get_truncution_criteroin_pena2009 = _deprecated_alias(
+    get_truncation_criterion_pena2009, "get_truncution_criteroin_pena2009"
+)

@@ -119,8 +119,10 @@ class Particle:
         self.mat_layers = None
 
         def _as_material(mat):
+            import numbers
             import numpy as np
-            if type(mat) in (float, int, complex, torch.Tensor, np.float32, np.float64):
+
+            if isinstance(mat, (numbers.Number, torch.Tensor, np.generic, np.ndarray)):
                 return MatConstant(mat**2, device=self.device)
             mat.set_device(self.device)
             return mat
