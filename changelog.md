@@ -36,6 +36,7 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
  - fewer Mie orders by default (the series no longer includes the recurrence safety margin):
    about 1.8x faster, same accuracy; the returned `n_max` is smaller.
  - `backend="torch"` is about 2x slower for small particles (it runs the `pena` solver).
+ - Python 3.9 is no longer supported (requires Python >= 3.10).
  - continuous integration runs the test suite (with and without optional dependencies, and
    against the torchgdm development version).
 
