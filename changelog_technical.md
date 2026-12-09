@@ -1,0 +1,164 @@
+# changelog - technical details
+
+The complete list of changes from v0.13 on, with measured accuracies and migration details.
+For a short summary of each version see `changelog.md` (documentation page "changelog").
+Versions up to v0.12 are listed in `changelog.md` only.
+
+## [v0.14] - 2026-12-09
+
+### Fixed - Mie solver (`pena` / `torch` backends)
+
+ - `pena` gave wrong Mie coefficients when an explicit `n_max` was smaller than |m x| (e.g. a
+   400 nm sphere with n = 4 and `n_max=3`: a_n off by 0.69). This also affected the torchgdm
+   dipole bridge, whose default is `n_max=2`. The D1 downward recurrence started at
+   `n_max + 15`; it now starts beyond the turning point, at
+   `max(n_max, |z| + 8 |z|^(1/3)) + 15`, which is accurate to ~1e-14 up to |z| ~ 1000.
+ - `pena` near fields far from the particle (k r > n_max + 15) were wrong, by up to 85 % at
+   k r = 63 (same cause). The outer region now uses the stable upward recurrence for zeta_n,
+   which needs no deep D1 recurrence.
+ - `pena` coefficients at x = k pi (e.g. r = lambda/2 in air) were off by up to 0.65:
+   psi_1 = psi_0 (1/z - D1_0) is 0 * inf at zeros of psi_0. psi_n now uses the three-term
+   upward recurrence below the turning point and the ratio form above it; D3 uses the upward
+   zeta recurrence for weakly absorbing arguments (|Im z| <= 1) and Peña's recurrence
+   otherwise. zeta_0 is now -i exp(iz) (sin z - i cos z cancelled to 0 for large Im z).
+ - a batch of very small and large particles gave NaN (values and gradients) for the small
+   ones: the batch shares one `n_max`, and for n >> x zeta_n ~ (2n-1)!!/x^(n+1) overflows,
+   so a_n = (T psi_n - psi_{n-1}) / (T zeta_n - zeta_{n-1}) became inf/inf. Reproduced for
+   r = [0.5, 600] nm in single precision and r = [0.001, 3000] nm in double precision
+   (homogeneous and core-shell). Changes:
+   - new `special.pena_zeta_ratio_n`: rho_n = zeta_{n-1}/zeta_n by the ratio form of the
+     upward recurrence, 1/rho_n = (2n-1)/z - rho_{n-1}, rho_0 = i (bounded, ~z/(2n-1) for
+     n >> |z|). Strongly absorbing arguments keep Peña's D3 recurrence (rho_n = D3_n + n/z).
+     `pena_D3_n` is now rho_n - n/z, so D3 no longer overflows for small |z| either (inner
+     layers of tiny multilayer particles).
+   - the final coefficients are divided by zeta_n:
+     a_n = (T^a_n R_n - R_{n-1} rho_n) / (T^a_n - rho_n) with R_n = psi_n / zeta_n
+     (`special._pena_psi_zeta_ratio`), same for b_n. R_n is set to 0 where |zeta_n| exceeds
+     `finfo.max**0.4` (|R_n| <~ |z| / |zeta_n|^2, far below all contributing orders), and
+     zeta_n is frozen from there on, so all intermediate values and gradients stay finite.
+     Unlike the textbook ratio form with D1(x_L), this form keeps the x = k pi fix.
+   - accuracy: a tiny particle in a batch now equals the same particle alone (double: 1e-9
+     relative or better on q_ext; batched r = 0.001 nm next to 3000 nm with n_max = 189: a_1..a_3
+     match a 50-digit mpmath reference to 1.4e-15). Coefficients of normal particles change by
+     round-off only (<= 1e-15 relative for a_n). `torch.autograd.gradcheck` passes for a
+     batched tiny/large core-shell pair. Speed unchanged.
+   - known limit (unchanged): for x << 1, b_n has a relative error ~1e-6 (double) from
+     cancellation; b_n ~ x^5 a_n there, so cross sections are not affected. Single-precision
+     core-shell particles with x ~ 1e-3 have ~1e-3 relative error in q_ext (also before).
+ - near fields gave NaN at the particle centre, and NaN gradients. Each region now evaluates
+   only the radial functions it needs (no zeta_n in the core), at positions inside it, and the
+   regions are combined with `torch.where`.
+ - near fields carried a ~1e-7 relative phase error: `1j**n` on an integer tensor is evaluated
+   in complex64. New `helper.i_pow` gives exact powers of i. `vsh_pena` also no longer adds
+   1e-8 to every radial argument, only at the origin.
+ - `backend="torch"` was inaccurate for large particles (x = 20, m = 4: q_ext 15 % off) and
+   gave NaN at z = pi. Its external coefficients and near fields now use the pure-torch
+   log-derivative solver (as `pena`). The torch Bessel functions (still used for
+   `return_internal=True`) no longer cap the recurrence depth, and normalise on the larger of
+   j_0, j_1. `sph_jn_torch_via_rec(n_add=<int>)` no longer crashes, and `sph_jn_torch` no
+   longer crashes for |z| < 1e-8 with batched inputs.
+
+### Fixed - `scipy` backend near fields
+
+ - `nearfields(..., backend="scipy")` always raised a shape mismatch (also on v0.13): the
+   core / shell refractive indices and radii, and the environment index of the scattered and
+   incident H-field, were not broadcast to the (order, particle, wavelength, position, vector)
+   layout. The legacy branch also uses the 15 extra near-field orders now
+   (`multishell.NEARFIELD_EXTRA_ORDERS`). It agrees with `pena` to ~6e-9 relative (E and H,
+   inside the core, the shell and outside, with a dispersive environment).
+
+### Fixed - devices (GPU)
+
+ - the functional API (`mie_coefficients`, `cross_sections`, `angular_scattering`,
+   `nearfields`) failed on CUDA inputs with the default `eps_env=1.0`, which became a CPU
+   tensor. All inputs now follow the device of the first tensor input (`k0` first, new
+   `multishell._common_device`). The `Particle` API was not affected.
+ - `backend="scipy"` on CUDA tensors: the scipy autograd functions now copy to the host
+   (`.detach().cpu().numpy()`) and return to the input's device.
+ - `helper.detach_tensor` and `helper.funct_grad_checker` failed for CUDA tensors (missing
+   `.cpu()`).
+ - CUDA results equal CPU results to ~1e-15 for all three backends (cross sections,
+   gradients, angular scattering, near fields).
+
+### Fixed / changed - materials
+
+ - tabulated and Sellmeier permittivities were stored and evaluated in single precision
+   (`DTYPE_FLOAT = float32`, `DTYPE_COMPLEX = complex64`) and then fed into the double-precision
+   solver (relative error ~1e-7 in eps; also a python-float wavelength was cast to float32).
+   Materials now use float64 / complex128 throughout; `MatConstant` with several wavelengths
+   returned complex64 by type promotion and now returns complex128.
+ - `MatDatabase` memoised eps per wavelength in a dict of tensors. With a wavelength that
+   requires grad, the cached tensor kept the graph of the first call, so a second backward
+   raised an error or gave wrong gradients. The cache is removed.
+ - `MatDatabase.get_epsilon` evaluates all wavelengths in one vectorized call (interpolation
+   or Sellmeier formula) instead of a python loop: 2000 wavelengths in ~0.3 ms instead of
+   ~235 ms (cold cache). `init_lookup_wavelengths` is deprecated and has no effect
+   (`DeprecationWarning`).
+ - a wavelength outside the tabulated range (constant extrapolation of the closest data
+   point) or outside a Sellmeier model's validity range now gives one `UserWarning` per
+   material instance. `wl_range` is a list of python floats for both model types.
+
+### Fixed - torchgdm bridge
+
+ - torchgdm 0.64 moved the GPM tools to `torchgdm.gpm`; the bridge looks there first.
+ - torchgdm 0.64 GPM fits are passive and reciprocal by default, which detaches the GPM from
+   the autograd graph. `extract_GPM_sphere_miediff` / `StructAutodiffMieGPM3D` now request the
+   unconstrained, differentiable fit unless `passivity` / `reciprocal` are passed (extinction
+   error vs. Mie 0.22 %, passive fit 1.53 %).
+ - `StructAutodiffMieGPM3D.copy(positions)` raised `TypeError: missing ... 'r_gpm'` on torchgdm
+   0.63 and 0.64 (example `ex_07_multi_scattering.py` failed): torchgdm builds batched GPM
+   copies with `type(self)(positions, gpm_dicts, ...)`, the `StructGPM3D` signature. The
+   constructor now passes such calls on to `StructGPM3D` (first argument not a
+   `pymiediff.Particle`); `wavelengths` and `r_gpm` are keyword arguments with a `TypeError` if
+   missing. Two copies give the same extinction as two separately built structures.
+ - `patch_torchgdm_autodiff()` patches nothing on torchgdm >= 0.62 and reports
+   `native_autodiff=True`. torchgdm 0.62 rewrote its linear systems (`_get_full_Gdotalpha`
+   takes `G_name`), so the `_get_full_Gdotalpha` patch could not apply there, while the old
+   `solve` / `_zero_fill_nonpolarizable_fields` replacements were still installed on
+   `LinearSystemFullMemEff`, i.e. old internals on top of new ones. Their gradients are correct
+   without patches: coupled two-particle simulations (dipole and GPM structures, default /
+   `LinearSystemFullInverse` / `LinearSystemFullMemEff` solvers) match finite differences on
+   torchgdm 0.63 and 0.64 (1.4e-4 dipoles; 1.1e-2 GPM, the same on both versions, set by the
+   float32 GPM fit). torchgdm <= 0.61 is still patched. Found by testing against the PyPI
+   torchgdm release as the new CI does (`test_patch_torchgdm_autodiff_actually_applies`
+   failed on 0.63). Test suite passes with torchgdm 0.61, 0.63 and 0.64.
+
+### Changed - performance
+
+ - the `pena` truncation no longer adds the +15 recurrence margin to the series order:
+   `n_max = max(N_stop, |m_l x_l|, |m_l x_{l-1}|)`, converged to machine precision (e.g.
+   n_max 25 -> 10, about 1.8x faster cross sections). The returned `n_max` is smaller
+   accordingly. Near fields with automatic `n_max` add 15 orders
+   (`multishell.NEARFIELD_EXTRA_ORDERS`), because fields close to interfaces converge more
+   slowly.
+ - `backend="torch"` runs the `pena` code for external coefficients, so it is about 2x slower
+   than before for small particles (and correct for large ones).
+
+### Infrastructure
+
+ - new GitHub Actions workflow `tests.yml` (push to main, pull requests, weekly, manual):
+   core tests on Python 3.9 and 3.12 with CPU torch and no optional dependencies, and a job
+   with the optional reference solvers (treams, scattnlay, pymiecs, mpmath) against the
+   torchgdm PyPI release and the torchgdm main branch, to catch API moves early.
+ - `tests/test_farfield.py` and the treams comparison in `tests/test_nearfield.py` skip when
+   `treams` is not installed (they failed at collection / with a TypeError). The core suite
+   passes in a clean Python 3.9 environment (torch 2.8 CPU, numpy 2.0, scipy 1.13) without
+   optional dependencies: 81 passed, 21 skipped.
+ - new `tests/test_review_regressions.py`: regression tests for all fixes above (CUDA tests
+   are skipped without a GPU).
+ - two changelogs: `changelog.md` (short) and `changelog_technical.md` (this file), both in
+   the documentation.
+
+## [v0.13]
+
+ - fix: GPM structures (`StructAutodiffMieGPM3D`, `extract_GPM_sphere_miediff`) failed with
+   `ModuleNotFoundError` against torchgdm 0.58. A GPM is the global polarizability matrix: a
+   few coupled dipoles that reproduce how a particle scatters. torchgdm moved its GPM tools
+   from `torchgdm.struct.eff_model_tools` to `torchgdm.struct.gpm_tools`, and the bridge still
+   asked for the old path. The bridge now looks in both places, so torchgdm 0.57 and 0.58 both
+   work.
+ - fix: `patch_torchgdm_autodiff()` silently did nothing against torchgdm 0.58. It patched
+   `LinearSystemBase._get_full_Gdotalpha`, but that method now lives on
+   `LinearSystemFullInverse`, so the subclass definition won and the in-place-operation fix
+   never applied. The patch now finds the classes that define the method, skips any whose
+   signature it cannot replace, and warns when it applies nothing.
