@@ -14,6 +14,7 @@ homogeneous/core-shell arguments.
 import warnings
 
 import torch
+import torch.utils.checkpoint
 import numpy as np
 
 from pymiediff import special
@@ -1075,6 +1076,172 @@ def angular_scattering(
     )
 
 
+def _nearfields_layers_eval(
+    r_probe, n_max, k0, k, n_env, n_medium_reg, r_layers, coefs, E_0, precision
+):
+    """Evaluate multilayer near fields at a set of positions.
+
+    Memory-light assembly: angular functions are computed once per position,
+    radial functions once per region and kind, and the order sum is
+    contracted per spherical component right away. Peak memory is a few
+    tensors of shape ``(n_max, Np, Nk, Npos)``.
+
+    Parameters
+    ----------
+    r_probe : torch.Tensor
+        Cartesian positions, shape ``(Npos, 3)``.
+    n_max : int
+        Truncation order.
+    k0, k : torch.Tensor
+        Vacuum and host wavenumbers, shape ``(Np or 1, Nk)``.
+    n_env : torch.Tensor
+        Host refractive index, shape ``(Np or 1, Nk)``.
+    n_medium_reg : list of torch.Tensor
+        Refractive index of every region (layers, then host), ``(Np, Nk)``.
+    r_layers : torch.Tensor
+        Outer layer radii, shape ``(Np, L)``.
+    coefs : tuple of torch.Tensor
+        Region expansion coefficients ``(a, b, c, d)``, each of shape
+        ``(n_max, Np, Nk, L+1)``.
+    E_0 : complex or float
+        Incident amplitude.
+    precision : {"single", "double"}
+        Precision of the radial recurrences.
+
+    Returns
+    -------
+    dict
+        ``E_i``, ``H_i``, ``E_s``, ``H_s``, ``E_t``, ``H_t``, each of shape
+        ``(Np, Nk, Npos, 3)``.
+    """
+    from pymiediff.helper import transform_xyz_to_spherical
+    from pymiediff.helper import transform_fields_spherical_to_cartesian
+
+    a_reg, b_reg, c_reg, d_reg = coefs
+    dtype_c = a_reg.dtype
+    device = a_reg.device
+    n_p, n_k0 = a_reg.shape[1], a_reg.shape[2]
+    L = r_layers.shape[1]
+
+    r, theta, phi = transform_xyz_to_spherical(
+        r_probe[..., 0], r_probe[..., 1], r_probe[..., 2]
+    )
+    n_pos = r.shape[0]
+    cos_t, sin_t = torch.cos(theta), torch.sin(theta)
+    cos_p, sin_p = torch.cos(phi), torch.sin(phi)
+
+    # angular functions, independent of particle and wavelength: (n_max, Npos)
+    pi_n, tau_n = special.pi_tau(n_max, cos_t)
+    pi_n = pi_n[1:].to(dtype_c)
+    tau_n = tau_n[1:].to(dtype_c)
+
+    n = torch.arange(1, n_max + 1, device=device).view(-1, 1, 1)
+    En = helper.i_pow(n, dtype=dtype_c) * E_0 * (2 * n + 1) / (n * (n + 1))
+    nn1 = (n * (n + 1)).to(dtype_c)
+
+    def _osum(coef, ang, rad):
+        # sum over orders: (n, Np, Nk) x (n, Npos) x (n, Np, Nk, Npos)
+        return torch.einsum("npk,npkq->pkq", coef, rad * ang.unsqueeze(1).unsqueeze(1))
+
+    def _radial(kind, rho):
+        if kind == 1:
+            D = special.pena_D1_n(n_max, rho, precision=precision)
+            rho_zn = special._pena_psi_n(n_max, rho, D)[1:]
+        else:
+            D = special.pena_D3_n(n_max, rho, precision=precision)
+            rho_zn = special._pena_zeta_n(n_max, rho, D)[1:]
+        zn = rho_zn / rho
+        return zn, D[1:] * zn, zn / rho  # z_n, (rho z_n)'/rho, z_n/rho
+
+    # region masks (Np, Npos) and one radius inside each region per particle
+    r_pos = r.view(1, n_pos)
+    r_l_det = r_layers.detach()
+    masks, r_ref = [], []
+    for li in range(L):
+        r_hi = r_l_det[:, li : li + 1]
+        if li == 0:
+            masks.append(r_pos <= r_hi)
+            r_ref.append(0.5 * r_hi)
+        else:
+            r_lo = r_l_det[:, li - 1 : li]
+            masks.append(torch.logical_and(r_pos > r_lo, r_pos <= r_hi))
+            r_ref.append(0.5 * (r_lo + r_hi))
+    masks.append(r_pos > r_l_det[:, -1:])
+    r_ref.append(1.5 * r_l_det[:, -1:])
+
+    shape_out = (n_p, n_k0, n_pos)
+    zero = torch.zeros(shape_out, dtype=dtype_c, device=device)
+    Es_sph = [zero] * 3
+    Hs_sph = [zero] * 3
+    for li in range(L + 1):
+        a_l, b_l = a_reg[..., li], b_reg[..., li]
+        c_l, d_l = c_reg[..., li], d_reg[..., li]
+        n_med = n_medium_reg[li]
+
+        # Evaluate the radial functions of this region only at positions
+        # inside it; replace all others by a radius inside the region.
+        # zeta_n is singular at the origin, and a NaN in an unused branch
+        # still poisons gradients, so masking the output is not enough.
+        r_reg = torch.where(masks[li], r_pos, r_ref[li].to(r_pos.dtype))
+        rho = k0.unsqueeze(-1) * n_med.unsqueeze(-1) * r_reg.unsqueeze(1)
+        rho = rho.to(dtype=dtype_c)
+        # guard only the origin (psi_n / rho is 0/0 there)
+        rho = torch.where(rho.abs() < 1e-8, rho + 1e-8, rho)
+
+        # Field = sum_n En [alpha M_o1n + delta N_e1n] (E),
+        #         sum_n En [beta  M_e1n + gamma N_o1n] (H).
+        # Inner layers: regular part (kind 1), Ladutenko et al. 2017, Eq. 4.
+        # Outside and shells: outgoing part (kind 3). The core has
+        # a_0 = b_0 = 0, so it has no singular kind-3 terms.
+        terms = []
+        if li < L:
+            terms.append((1, c_l, -1j * d_l, -n_med * d_l, -1j * n_med * c_l))
+        if li > 0:
+            terms.append((3, -b_l, 1j * a_l, n_med * a_l, 1j * n_med * b_l))
+
+        sE = [0, 0, 0, 0, 0]
+        sH = [0, 0, 0, 0, 0]
+        for kind, alpha, delta, beta, gamma in terms:
+            zn, dzn, zn_rho = _radial(kind, rho)
+            alpha, delta = En * alpha, En * delta
+            beta, gamma = En * beta, En * gamma
+            sE[0] = sE[0] + _osum(nn1 * delta, pi_n, zn_rho)
+            sE[1] = sE[1] + _osum(alpha, pi_n, zn) + _osum(delta, tau_n, dzn)
+            sE[2] = sE[2] + _osum(alpha, tau_n, zn) + _osum(delta, pi_n, dzn)
+            sH[0] = sH[0] + _osum(nn1 * gamma, pi_n, zn_rho)
+            sH[1] = sH[1] - _osum(beta, pi_n, zn) + _osum(gamma, tau_n, dzn)
+            sH[2] = sH[2] - _osum(beta, tau_n, zn) + _osum(gamma, pi_n, dzn)
+
+        # angular prefactors of the VSH components (r, theta, phi)
+        E_l = (cos_p * sin_t * sE[0], cos_p * sE[1], -sin_p * sE[2])
+        H_l = (sin_p * sin_t * sH[0], sin_p * sH[1], cos_p * sH[2])
+
+        m = masks[li].unsqueeze(1)  # (Np, 1, Npos)
+        Es_sph = [torch.where(m, e, acc) for e, acc in zip(E_l, Es_sph)]
+        Hs_sph = [torch.where(m, h, acc) for h, acc in zip(H_l, Hs_sph)]
+
+    # convert to Cartesian
+    Es_xyz = torch.stack(
+        transform_fields_spherical_to_cartesian(*Es_sph, r, theta, phi), dim=-1
+    )
+    Hs_xyz = torch.stack(
+        transform_fields_spherical_to_cartesian(*Hs_sph, r, theta, phi), dim=-1
+    )
+
+    # incident plane wave in host medium (+z propagation, x polarization)
+    phase = E_0 * torch.exp(1j * k.unsqueeze(-1) * (r * cos_t))
+    phase = phase.to(dtype_c).expand(shape_out)
+    zero = torch.zeros_like(phase)
+    Ei = torch.stack([phase, zero, zero], dim=-1)
+    Hi = torch.stack([zero, n_env.unsqueeze(-1) * phase, zero], dim=-1)
+
+    idx_out = masks[-1].unsqueeze(1).unsqueeze(-1)  # (Np, 1, Npos, 1)
+    Etot = Es_xyz + torch.where(idx_out, Ei, torch.zeros_like(Ei))
+    Htot = Hs_xyz + torch.where(idx_out, Hi, torch.zeros_like(Hi))
+
+    return dict(E_i=Ei, H_i=Hi, E_s=Es_xyz, H_s=Hs_xyz, E_t=Etot, H_t=Htot)
+
+
 def nearfields(
     k0,
     r_probe,
@@ -1090,6 +1257,7 @@ def nearfields(
     precision="double",
     which_jn="recurrence",
     n_max=None,
+    chunk_size=None,
 ):
     """Compute incident, scattered, and total near fields.
 
@@ -1115,13 +1283,22 @@ def nearfields(
         Truncation order. Auto-estimated when omitted: the far-field
         criterion plus ``NEARFIELD_EXTRA_ORDERS`` (15) orders, since near
         fields close to interfaces converge more slowly.
+    chunk_size : int, optional
+        Evaluate the fields in blocks of at most ``chunk_size`` positions to
+        bound the peak memory, which scales as
+        ``n_max * N_particles * N_k0 * chunk_size``. The Mie coefficients
+        are computed only once. With autograd, each block is recomputed in
+        the backward pass (activation checkpointing), so the stored graph is
+        bounded by one block as well, for about one extra forward evaluation.
+        Default: all positions in one block.
 
     Returns
     -------
     dict
-        ``E_i``, ``H_i``, ``E_s``, ``H_s``, ``E_t``, and ``H_t``.
+        ``E_i``, ``H_i``, ``E_s``, ``H_s``, ``E_t``, and ``H_t``, each of
+        shape ``(N_particles, N_k0, N_positions, 3)``.
     """
-    from pymiediff.special import vsh, vsh_pena
+    from pymiediff.special import vsh
     from pymiediff.helper import transform_xyz_to_spherical
     from pymiediff.helper import transform_fields_spherical_to_cartesian
 
@@ -1243,142 +1420,73 @@ def nearfields(
             c_layers[li] = c_l
             d_layers[li] = d_l
 
-        # stack and remove n=0 slot for field sums
+        # stack and remove n=0 slot for field sums, shape (n_max, Np, Nk, L+1)
         a_reg = torch.stack(a_layers, dim=-1)[1:, ...]
         b_reg = torch.stack(b_layers, dim=-1)[1:, ...]
         c_reg = torch.stack(c_layers, dim=-1)[1:, ...]
         d_reg = torch.stack(d_layers, dim=-1)[1:, ...]
 
-        # - convert Cartesian to spherical coordinates
-        r, theta, phi = transform_xyz_to_spherical(
-            r_probe[..., 0], r_probe[..., 1], r_probe[..., 2]
-        )
-
-        n_pos = theta.shape[0]
-        full_shape = (n_max, n_p, n_k0, n_pos, 3)
-
-        # base tensors
-        k = k.unsqueeze(0).unsqueeze(-1).unsqueeze(-1)
-        k0 = k0.unsqueeze(0).unsqueeze(-1).unsqueeze(-1)
-        n_env = n_env.unsqueeze(0).unsqueeze(-1).unsqueeze(-1)
-
-        a_reg = a_reg.unsqueeze(-1).unsqueeze(-1)
-        b_reg = b_reg.unsqueeze(-1).unsqueeze(-1)
-        c_reg = c_reg.unsqueeze(-1).unsqueeze(-1)
-        d_reg = d_reg.unsqueeze(-1).unsqueeze(-1)
-
-        r_sh = r.unsqueeze(0).unsqueeze(0).unsqueeze(0).unsqueeze(-1)
-        theta_sh = theta.unsqueeze(0).unsqueeze(0).unsqueeze(0).unsqueeze(-1)
-        phi_sh = phi.unsqueeze(0).unsqueeze(0).unsqueeze(0).unsqueeze(-1)
-
-        n = n.view((-1,) + (r_sh.ndim - 1) * (1,))
-        En = helper.i_pow(n, dtype=dtype_c) * E_0 * (2 * n + 1) / (n * (n + 1))
-
-        # evaluate VSH per region medium (0..L-1 layers, L outside env)
+        # refractive index of each region (0..L-1 layers, L outside), (Np, Nk)
         n_layers_abs = torch.sqrt(eps_layers)
-        n_medium_reg = [
-            n_layers_abs[:, li, :].unsqueeze(0).unsqueeze(-1).unsqueeze(-1)
-            for li in range(L)
-        ]
+        n_medium_reg = [n_layers_abs[:, li, :] for li in range(L)]
         n_medium_reg.append(n_env)
 
-        # region masks, shape (1, Np, 1, Npos, 1)
-        r_pos = r.view(1, 1, n_pos)
-        r_l_det = r_layers.detach()
-        masks = []
-        r_ref = []  # a radius inside each region, per particle
-        for li in range(L):
-            r_hi = r_l_det[:, li].view(n_p, 1, 1)
-            if li == 0:
-                m = r_pos <= r_hi
-                r_ref.append(0.5 * r_hi)
-            else:
-                r_lo = r_l_det[:, li - 1].view(n_p, 1, 1)
-                m = torch.logical_and(r_pos > r_lo, r_pos <= r_hi)
-                r_ref.append(0.5 * (r_lo + r_hi))
-            masks.append(m)
-        masks.append(r_pos > r_l_det[:, -1].view(n_p, 1, 1))
-        r_ref.append(1.5 * r_l_det[:, -1].view(n_p, 1, 1))
-        masks = [m.unsqueeze(0).unsqueeze(-1) for m in masks]
-        r_ref = [rr.unsqueeze(0).unsqueeze(-1) for rr in r_ref]
+        r_probe = torch.as_tensor(r_probe, device=k0.device)
+        n_pos = r_probe.shape[0]
+        if chunk_size is None or int(chunk_size) >= n_pos:
+            r_chunks = [r_probe]
+        else:
+            r_chunks = torch.split(r_probe, int(chunk_size), dim=0)
 
-        Es = torch.zeros(full_shape, dtype=dtype_c, device=k0.device)
-        Hs = torch.zeros_like(Es)
-
-        for li in range(L + 1):
-            a_l = a_reg[:, :, :, li, ...]
-            b_l = b_reg[:, :, :, li, ...]
-            c_l = c_reg[:, :, :, li, ...]
-            d_l = d_reg[:, :, :, li, ...]
-            n_med = n_medium_reg[li]
-
-            # Evaluate the radial functions of this region only at positions
-            # inside it; replace all others by a radius inside the region.
-            # zeta_n is singular at the origin, and a NaN in an unused branch
-            # still poisons gradients, so masking the output is not enough.
-            r_reg = torch.where(masks[li], r_sh, r_ref[li].to(r_sh.dtype))
-
-            if li == L:
-                # outside: scattered field only (regular part = incident)
-                M3o, M3e, N3o, N3e = vsh_pena(
-                    n_max, k0, n_med, r_reg, theta_sh, phi_sh, kind=3,
-                    precision=precision,
+        eval_kw = dict(
+            n_max=n_max,
+            k0=k0,
+            k=k,
+            n_env=n_env,
+            n_medium_reg=n_medium_reg,
+            r_layers=r_layers,
+            coefs=(a_reg, b_reg, c_reg, d_reg),
+            E_0=E_0,
+            precision=precision,
+        )
+        # With chunks and autograd, keep only each chunk's inputs and outputs
+        # and recompute the chunk in the backward pass (checkpointing).
+        # Otherwise the stored recurrence graphs of all chunks dominate memory.
+        use_ckpt = len(r_chunks) > 1 and torch.is_grad_enabled()
+        results = []
+        for r_c_ in r_chunks:
+            if use_ckpt:
+                res = torch.utils.checkpoint.checkpoint(
+                    _nearfields_layers_eval, r_c_, use_reentrant=False, **eval_kw
                 )
-                E_l = En * (1j * a_l * N3e - b_l * M3o)
-                H_l = n_med * En * (1j * b_l * N3o + a_l * M3e)
             else:
-                # inside layers: full field expansion (Ladutenko et al. 2017, Eq. 4)
-                M1o, M1e, N1o, N1e = vsh_pena(
-                    n_max, k0, n_med, r_reg, theta_sh, phi_sh, kind=1,
-                    precision=precision,
-                )
-                E_l = En * (c_l * M1o - 1j * d_l * N1e)
-                H_l = -n_med * En * (d_l * M1e + 1j * c_l * N1o)
-                if li > 0:
-                    # the core has a_0 = b_0 = 0: no singular kind-3 terms there
-                    M3o, M3e, N3o, N3e = vsh_pena(
-                        n_max, k0, n_med, r_reg, theta_sh, phi_sh, kind=3,
-                        precision=precision,
-                    )
-                    E_l = E_l + En * (1j * a_l * N3e - b_l * M3o)
-                    H_l = H_l - n_med * En * (-1j * b_l * N3o - a_l * M3e)
+                res = _nearfields_layers_eval(r_c_, **eval_kw)
+            results.append(res)
+        if len(results) == 1:
+            return results[0]
+        return {
+            key: torch.cat([res[key] for res in results], dim=-2)
+            for key in results[0]
+        }
 
-            Es = torch.where(masks[li], E_l, Es)
-            Hs = torch.where(masks[li], H_l, Hs)
 
-        # convert to Cartesian and sum over Mie orders
-        Es_xyz = transform_fields_spherical_to_cartesian(
-            Es[..., 0], Es[..., 1], Es[..., 2], r_sh[..., 0], theta_sh[..., 0], phi_sh[..., 0]
-        )
-        Es_xyz = torch.stack(Es_xyz, dim=-1).sum(dim=0)
-
-        Hs_xyz = transform_fields_spherical_to_cartesian(
-            Hs[..., 0], Hs[..., 1], Hs[..., 2], r_sh[..., 0], theta_sh[..., 0], phi_sh[..., 0]
-        )
-        Hs_xyz = torch.stack(Hs_xyz, dim=-1).sum(dim=0)
-
-        # incident plane wave in host medium (for API compatibility)
-        Ei = torch.zeros_like(Es_xyz)
-        Ei[..., 0] = (E_0 * torch.exp(1j * k * r_sh * torch.cos(theta_sh)))[..., 0]
-
-        Hi = torch.zeros_like(Hs_xyz)
-        Hi[..., 1] = (E_0 * n_env * torch.exp(1j * k * r_sh * torch.cos(theta_sh)))[..., 0]
-
-        idx_out = masks[-1][0, ...]  # (Np, 1, Npos, 1)
-        Etot = Es_xyz + torch.where(idx_out, Ei, torch.zeros_like(Ei))
-        Htot = Hs_xyz + torch.where(idx_out, Hi, torch.zeros_like(Hi))
-
-        return dict(
-            E_i=Ei,
-            H_i=Hi,
-            E_s=Es_xyz,
-            H_s=Hs_xyz,
-            E_t=Etot,
-            H_t=Htot,
-        )
-
-    
     # ---------- former core-shell only backend ------------
+    r_probe = torch.as_tensor(r_probe)
+    if chunk_size is not None and int(chunk_size) < r_probe.shape[0]:
+        kw = dict(
+            k0=k0, r_layers=r_layers, eps_layers=eps_layers, r_c=r_c, eps_c=eps_c,
+            r_s=r_s, eps_s=eps_s, eps_env=eps_env, E_0=E_0, backend=backend,
+            precision=precision, which_jn=which_jn, n_max=n_max,
+        )
+        results = [
+            nearfields(r_probe=r_chunk, **kw)
+            for r_chunk in torch.split(r_probe, int(chunk_size), dim=0)
+        ]
+        return {
+            key: torch.cat([res[key] for res in results], dim=-2)
+            for key in results[0]
+        }
+
     # - evaluate mie coefficients
     miecoeff = mie_coefficients(
         k0=k0,
@@ -1578,5 +1686,5 @@ def nearfields(
         E_t=Etot,
         H_t=Htot,
     )
-    
+
     return return_dict

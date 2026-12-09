@@ -12,7 +12,7 @@ It provides:
 * Functions to compute Mie scattering coefficients (`mie_ab_sphere_3d_AD`) and to
   extract a full GPM model from a `pymiediff.Particle` (`extract_GPM_sphere_miediff`).
 * Helper routines for rotation matrices, plane‑wave configuration generation,
-  and evaluation of near‑fields via `pymiediff` (`_eval_mie`).
+  and evaluation of near‑fields via `pymiediff` (`_eval_mie_all_configs`).
 
 The module lazily imports ``torchgdm``; if the package is missing the public
 classes raise a clear ``RuntimeError`` with installation instructions.  All
@@ -480,74 +480,117 @@ def _plane_wave_rotation(inc_angle, inc_plane, polarization, device):
     return frame.T
 
 
-# - parallelized treams evaluation (illumination and scattering)
-def _eval_mie(mie_particle, inc_conf, k0, r_probe, r_gpm, n_max=None, backend=None):
-    """Evaluate near fields for one illumination setup.
+def _gpm_chunk_size(mie_particle, k0, n_env, n_max, budget=2**20):
+    """Positions per near-field block for the GPM extraction.
+
+    Bounds ``n_max * N_k0 * chunk`` (the size of the radial function
+    tensors) by ``budget`` elements, i.e. 16 MB per tensor in double precision.
+    """
+    if n_max is None:
+        r_enc = float(_get_enclosing_radius(mie_particle).detach())
+        x = float(torch.max(k0).detach()) * abs(complex(n_env)) * r_enc
+        n_max = int(x + 4.05 * x ** (1 / 3) + 2) + pmd.multishell.NEARFIELD_EXTRA_ORDERS
+    return max(64, int(budget // (int(n_max) * len(k0))))
+
+
+def _eval_mie_all_configs(
+    mie_particle, inc_confs, k0, r_probe, r_gpm, n_max=None, backend=None, chunk_size=None
+):
+    """Evaluate scattered and incident fields for all illuminations at once.
+
+    Rotating the probe positions is equivalent to rotating the source: the
+    probe sets of all illumination configurations are stacked into one
+    position axis, so the Mie solver is evaluated once for all wavelengths
+    and configurations. The incident plane waves are evaluated analytically.
 
     Parameters
     ----------
     mie_particle : pymiediff.Particle
         Particle model.
-    inc_conf : dict
-        Illumination config with keys ``angle``, ``inc_plane``, and
+    inc_confs : list of dict
+        Illumination configs with keys ``angle``, ``inc_plane``, and
         ``polarization``.
     k0 : torch.Tensor
-        Single vacuum wavevector value.
+        Vacuum wavevectors, shape ``(N_k0,)``.
     r_probe : torch.Tensor
-        Probe coordinates for scattered fields.
+        Probe coordinates for scattered fields, shape ``(N_probe, 3)``.
     r_gpm : torch.Tensor
-        Probe coordinates for incident fields.
+        Probe coordinates for incident fields, shape ``(N_gpm, 3)``.
     n_max : int, optional
         Mie truncation order.
     backend : str, optional
         Backend override.
+    chunk_size : int, optional
+        Positions per near-field block (see :func:`pymiediff.multishell.nearfields`).
 
     Returns
     -------
     tuple of torch.Tensor
-        ``(E_sca, H_sca, E_inc, H_inc)``.
+        ``(E_sca, H_sca, E_inc, H_inc)``; scattered fields of shape
+        ``(N_k0, N_conf, N_probe, 3)``, incident ones ``(N_k0, N_conf, N_gpm, 3)``.
     """
-    # - calc incident and scattered fields
-    pol_type = inc_conf["polarization"]
-    inc_plane = inc_conf["inc_plane"]
-    inc_angle = inc_conf["angle"]  # rad
+    from pymiediff.multishell import nearfields
 
-    rot = _plane_wave_rotation(
-        inc_angle=inc_angle,
-        inc_plane=inc_plane,
-        polarization=pol_type,
-        device=mie_particle.device,
-    )
-
-    r_probe_rot = torch.matmul(r_probe, rot)
-    r_gpm_rot = torch.matmul(r_gpm, rot)
-
-    # caclulate nearfields with pymiediff
+    device = mie_particle.device
     backend = _resolve_mie_backend(mie_particle, backend)
-    fields_sca = mie_particle.get_nearfields(
-        k0,
-        r_probe_rot,
+
+    # rotations from the native source (+z, E along x) to each illumination,
+    # columns: e, h, k directions; shape (N_conf, 3, 3)
+    rots = torch.stack(
+        [
+            _plane_wave_rotation(
+                inc_angle=c["angle"],
+                inc_plane=c["inc_plane"],
+                polarization=c["polarization"],
+                device=device,
+            )
+            for c in inc_confs
+        ]
+    )
+    n_conf, n_probe = len(inc_confs), len(r_probe)
+
+    # Work in double precision: with float32 positions, probes that the
+    # rotation maps onto the z axis (theta = 0 or pi) give field errors of
+    # ~1e-2. The GPM fit inputs are cast to DTYPE_COMPLEX afterwards.
+    rots = rots.to(torch.float64)
+    k0 = k0.to(torch.float64)
+    r_probe = r_probe.to(torch.float64)
+    r_gpm = r_gpm.to(torch.float64)
+
+    # scattered fields: all rotated probe sets in one call
+    r_probe_rot = torch.einsum("pi,cij->cpj", r_probe, rots).reshape(-1, 3)
+    eps_layers, eps_env = mie_particle.get_material_permittivities(k0)
+    if chunk_size is None:
+        chunk_size = _gpm_chunk_size(
+            mie_particle, k0, torch.as_tensor(eps_env).flatten()[0] ** 0.5, n_max
+        )
+    nf = nearfields(
+        k0=k0,
+        r_probe=r_probe_rot,
+        r_layers=mie_particle.r_layers,
+        eps_layers=eps_layers,
+        eps_env=eps_env,
         n_max=n_max,
         backend=backend,
+        chunk_size=chunk_size,
     )
-    fields_inc = mie_particle.get_nearfields(
-        k0,
-        r_gpm_rot,
-        n_max=n_max,
-        backend=backend,
-    )
+    assert nf["E_s"].shape[0] == 1, "GPM extraction supports a single particle"
 
-    # reverse grid rotation on fields
-    rot_rev = rot.T.to(dtype=fields_sca["E_s"].dtype)
-    for k in fields_sca:
-        fields_sca[k] = torch.matmul(fields_sca[k], rot_rev)
-    for k in fields_inc:
-        fields_inc[k] = torch.matmul(fields_inc[k], rot_rev)
+    # reverse the grid rotation on the fields: f @ rot.T
+    rot_c = rots.to(dtype=nf["E_s"].dtype)
+    e_sca = nf["E_s"][0].reshape(len(k0), n_conf, n_probe, 3)
+    h_sca = nf["H_s"][0].reshape(len(k0), n_conf, n_probe, 3)
+    e_sca = torch.einsum("kcpi,cji->kcpj", e_sca, rot_c)
+    h_sca = torch.einsum("kcpi,cji->kcpj", h_sca, rot_c)
 
-    e_sca = fields_sca["E_s"]
-    h_sca = fields_sca["H_s"]
-    e_inc = fields_inc["E_i"]
-    h_inc = fields_inc["H_i"]
+    # incident plane waves at r_gpm: E = e exp(i k k_dir.r), H = n_env h exp(...)
+    n_env = torch.as_tensor(eps_env, device=device).to(dtype=rot_c.dtype) ** 0.5
+    n_env = torch.broadcast_to(n_env.flatten(), (len(k0),))
+    k = k0.to(dtype=rot_c.dtype) * n_env
+    kr = torch.einsum("gi,ci->cg", r_gpm, rots[..., 2])
+    phase = torch.exp(1j * k.view(-1, 1, 1) * kr.unsqueeze(0)).unsqueeze(-1)  # (Nk, C, G, 1)
+    e_inc = phase * rot_c[:, :, 0].view(1, n_conf, 1, 3)
+    h_inc = n_env.view(-1, 1, 1, 1) * phase * rot_c[:, :, 1].view(1, n_conf, 1, 3)
 
     return e_sca, h_sca, e_inc, h_inc
 
@@ -562,6 +605,7 @@ def extract_GPM_sphere_miediff(
     n_env=None,
     n_max=None,
     backend=None,
+    chunk_size=None,
     verbose=True,
     progress_bar=True,
     **kwargs,
@@ -588,6 +632,10 @@ def extract_GPM_sphere_miediff(
         Mie truncation order.
     backend : str, optional
         Backend override.
+    chunk_size : int, optional
+        Positions per near-field block. All wavelengths and illuminations are
+        evaluated in one near-field call; blocks bound its memory. Default:
+        chosen from the number of wavelengths and the estimated ``n_max``.
     verbose : bool, default=True
         Print progress messages.
     progress_bar : bool, default=True
@@ -655,7 +703,7 @@ def extract_GPM_sphere_miediff(
         r_gpm = sampler.random(n=r_gpm)
         r_gpm /= np.max(np.linalg.norm(r_gpm, axis=1)) + 0.0001
         r_gpm -= np.mean(r_gpm, axis=0)
-        r_gpm *= 0.65 * (float(r_enclosing) * 2.0)
+        r_gpm *= 0.65 * (float(r_enclosing.detach()) * 2.0)
 
     if r_probe is None:
         r_probe = tg.tools.geometry.coordinate_map_2d_spherical(
@@ -678,50 +726,36 @@ def extract_GPM_sphere_miediff(
     )
 
     # --- calc fields: scattering at r_probe; illuminations at r_gpm
+    # one Mie evaluation for all wavelengths and illuminations
+    e_sca, h_sca, e_inc, h_inc = _eval_mie_all_configs(
+        mie_particle,
+        inc_field_configs,
+        k0,
+        r_probe,
+        r_gpm,
+        n_max=n_max,
+        backend=backend,
+        chunk_size=chunk_size,
+    )
+
+    # normalize each (wavelength, illumination) by its largest field value
+    def _amax(f):
+        return f.detach().abs().amax(dim=(-2, -1))
+
+    norm = torch.stack([_amax(f) for f in (e_sca, h_sca, e_inc, h_inc)]).amax(0)
+    norm = norm.clamp_min(1e-30).unsqueeze(-1).unsqueeze(-1)
+    e_sca, h_sca = e_sca / norm, h_sca / norm
+    e_inc, h_inc = e_inc / norm, h_inc / norm
+
     results = []
-    for k0_single in tg.tqdm(k0, progress_bar=progress_bar, title="GPM extraction"):
-        mie_results = [
-            _eval_mie(
-                mie_particle,
-                inc_conf,
-                k0_single,
-                r_probe,
-                r_gpm,
-                n_max=n_max,
-                backend=backend,
-            )
-            for inc_conf in inc_field_configs
-        ]
-
-        # - fill full arrays
-        e_inc_mie = torch.zeros(
-            (len(inc_field_configs), len(r_gpm), 3), dtype=DTYPE_COMPLEX
-        )
-        h_inc_mie = torch.zeros(
-            (len(inc_field_configs), len(r_gpm), 3), dtype=DTYPE_COMPLEX
-        )
-        e_sca_mie = torch.zeros(
-            (len(inc_field_configs), len(r_probe), 3), dtype=DTYPE_COMPLEX
-        )
-        h_sca_mie = torch.zeros(
-            (len(inc_field_configs), len(r_probe), 3), dtype=DTYPE_COMPLEX
-        )
-        for i_inc, fields in enumerate(mie_results):
-            norm = max(float(torch.abs(field).max().detach().cpu()) for field in fields)
-            norm = max(norm, 1e-30)
-
-            e_sca_mie[i_inc] = fields[0] / norm
-            h_sca_mie[i_inc] = fields[1] / norm
-            e_inc_mie[i_inc] = fields[2] / norm
-            h_inc_mie[i_inc] = fields[3] / norm
-
+    for i_wl in tg.tqdm(range(len(k0)), progress_bar=progress_bar, title="GPM extraction"):
         # - optimize GPM
         gpm_dict = extract_gpm_from_fields(
-            wavelength=2 * torch.pi / k0_single,
-            efields_sca=e_sca_mie.clone().contiguous(),
-            hfields_sca=h_sca_mie.clone().contiguous(),
-            efields_inc=e_inc_mie.clone().contiguous(),
-            hfields_inc=h_inc_mie.clone().contiguous(),
+            wavelength=wavelengths[i_wl],
+            efields_sca=e_sca[i_wl].to(dtype=DTYPE_COMPLEX).contiguous(),
+            hfields_sca=h_sca[i_wl].to(dtype=DTYPE_COMPLEX).contiguous(),
+            efields_inc=e_inc[i_wl].to(dtype=DTYPE_COMPLEX).contiguous(),
+            hfields_inc=h_inc[i_wl].to(dtype=DTYPE_COMPLEX).contiguous(),
             r_probe=r_probe,
             r_gpm=r_gpm,
             environment=env_3d,
@@ -739,9 +773,9 @@ def extract_GPM_sphere_miediff(
     from torchgdm.struct.struct3d import sphere
     from torchgdm.struct.struct3d import discretizer_cubic
 
-    _step_dummy_sphere = r_enclosing / 7
+    _step_dummy_sphere = float(r_enclosing.detach()) / 7  # metadata only: plain floats (device-safe)
     _geo_dummy = discretizer_cubic(
-        *sphere(r=r_enclosing / _step_dummy_sphere),
+        *sphere(r=float(r_enclosing.detach()) / _step_dummy_sphere),
         step=_step_dummy_sphere,
         z_offset=0,
     )

@@ -35,6 +35,12 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
    for ambiguous permittivity array shapes.
  - fewer Mie orders by default (the series no longer includes the recurrence safety margin):
    about 1.8x faster, same accuracy; the returned `n_max` is smaller.
+ - near fields about 3-5x faster with much less memory; new `chunk_size` argument bounds the
+   memory of large field maps, also with gradients.
+ - GPM extraction (torchgdm bridge) about 10-20x faster and with ~10x less memory: one Mie
+   evaluation for all wavelengths and illuminations. It also evaluates the fields in double
+   precision (float32 positions gave errors up to ~1 % at some probe points), and works on
+   CUDA (it failed when building its dummy geometry).
  - `backend="torch"` is about 2x slower for small particles (it runs the `pena` solver).
  - continuous integration runs the test suite (with and without optional dependencies, and
    against the torchgdm development version).
