@@ -42,6 +42,7 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
    precision (float32 positions gave errors up to ~1 % at some probe points), and works on
    CUDA (it failed when building its dummy geometry).
  - `backend="torch"` is about 2x slower for small particles (it runs the `pena` solver).
+ - Python 3.9 is no longer supported (requires Python >= 3.10).
  - continuous integration runs the test suite (with and without optional dependencies, and
    against the torchgdm development version).
 

@@ -207,14 +207,19 @@ Versions up to v0.12 are listed in `changelog.md` only.
 
 ### Infrastructure
 
+ - **Python 3.9 dropped**: `requires-python >= 3.10` (3.9 is end-of-life since October 2025,
+   recent torch releases have no 3.9 wheels, and GitHub's `ubuntu-latest` runner (26.04) has no
+   3.9 build, so the CI job failed at setup). Classifiers list 3.10 - 3.15.
+ - CI actions updated to `actions/checkout@v5` and `actions/setup-python@v6` (Node 24).
  - new GitHub Actions workflow `tests.yml` (push to main, pull requests, weekly, manual):
-   core tests on Python 3.9 and 3.12 with CPU torch and no optional dependencies, and a job
+   core tests on Python 3.10 and 3.15 with CPU torch and no optional dependencies, and a job
    with the optional reference solvers (treams, scattnlay, pymiecs, mpmath) against the
    torchgdm PyPI release and the torchgdm main branch, to catch API moves early.
  - `tests/test_farfield.py` and the treams comparison in `tests/test_nearfield.py` skip when
    `treams` is not installed (they failed at collection / with a TypeError). The core suite
-   passes in a clean Python 3.9 environment (torch 2.8 CPU, numpy 2.0, scipy 1.13) without
-   optional dependencies: 81 passed, 21 skipped.
+   passes in clean Python 3.10 (torch 2.14.1 CPU, numpy 2.2, scipy 1.15) and Python 3.15
+   (torch 2.15 CPU, numpy 2.5, scipy 1.18) environments without optional dependencies:
+   96 passed, 22 skipped.
  - new `tests/test_review_regressions.py`: regression tests for all fixes above (CUDA tests
    are skipped without a GPU), and for the materials / API fixes.
  - two changelogs: `changelog.md` (short) and `changelog_technical.md` (this file), both in
