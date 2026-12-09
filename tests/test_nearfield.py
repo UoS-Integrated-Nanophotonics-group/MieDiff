@@ -5,6 +5,8 @@ Fully-differentiable scattered near-field
 # %%
 import torch
 import unittest
+
+import pytest
 import warnings
 
 import numpy as np
@@ -158,14 +160,7 @@ class TestNearfieldComparison(unittest.TestCase):
         # Mie from `treams` (only external fields)
         # "pip install treams"
         # https://github.com/tfp-photonics/treams
-        try:
-            import treams
-        except ImportError:
-            warnings.warn(
-                "`treams` seems not installed. "
-                + "Skipping nearfield test vs `treams`."
-            )
-            return
+        treams = pytest.importorskip("treams")
 
         # ----- configuration
         wl0 = torch.as_tensor([600.0])

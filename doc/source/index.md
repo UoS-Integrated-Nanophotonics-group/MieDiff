@@ -111,4 +111,6 @@ Note that GPU performance is heavily memory transfer bound, GPU starts to be of 
 
 auto_gallery/index
 api
+changelog
+changelog_technical
 ```

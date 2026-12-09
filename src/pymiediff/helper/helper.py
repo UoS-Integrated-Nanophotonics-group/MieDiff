@@ -38,11 +38,11 @@ def detach_tensor(args, item=False):
     """
     # If args is a tuple, process its elements; otherwise, process the single tensor
     if isinstance(args, tuple) and not item:
-        return tuple(x.detach().numpy() for x in args)
+        return tuple(x.detach().cpu().numpy() for x in args)
     elif isinstance(args, tuple) and item:
-        return tuple(x.detach().numpy().item() for x in args)
+        return tuple(x.detach().cpu().numpy().item() for x in args)
     else:
-        return args.detach().numpy()
+        return args.detach().cpu().numpy()
 
 
 def get_truncution_criteroin_wiscombe(ka):
@@ -325,9 +325,9 @@ def funct_grad_checker(z, funct, inputs):
         outputs=result, inputs=[z], grad_outputs=torch.ones_like(result)
     )
 
-    z_np = z.detach().numpy().squeeze()
-    num_grad_np = num_grad.detach().numpy().squeeze()
-    grad_np = grad[0].detach().numpy().squeeze()
+    z_np = z.detach().cpu().numpy().squeeze()
+    num_grad_np = num_grad.detach().cpu().numpy().squeeze()
+    grad_np = grad[0].detach().cpu().numpy().squeeze()
 
     return z_np, num_grad_np, grad_np
 

@@ -2,13 +2,14 @@
 # %%
 import unittest
 
+import pytest
 import torch
 import random
 import numpy as np
-import treams.special
 
 import pymiediff as pmd
-import treams
+
+treams = pytest.importorskip("treams")  # optional reference solver
 
 
 class TestFarFieldForward(unittest.TestCase):

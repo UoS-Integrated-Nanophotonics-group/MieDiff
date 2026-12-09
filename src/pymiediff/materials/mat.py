@@ -14,8 +14,10 @@ from pymiediff.helper import interp1d
 from pymiediff import materials  # caution, dangerous wrt circular imports
 
 
-DTYPE_FLOAT = torch.float32
-DTYPE_COMPLEX = torch.complex64
+# material data is stored and evaluated in double precision, to match the
+# default (double precision) Mie solver.
+DTYPE_FLOAT = torch.float64
+DTYPE_COMPLEX = torch.complex128
 
 
 # --- get all available tabulated materials
@@ -209,7 +211,7 @@ class MatConstant(MaterialBase):
 
         # multiple wavelengths
         if len(wavelength.shape) == 1:
-            ones = torch.ones(wavelength.shape[0], device=self.device)
+            ones = torch.ones(wavelength.shape[0], dtype=DTYPE_FLOAT, device=self.device)
 
         return ones * self.eps_scalar
 
@@ -255,7 +257,7 @@ class MatDatabase(MaterialBase):
             name (str, optional): Name of database entry. Defaults to "".
             yaml_file (_type_, optional): path to optional yaml file with material data to load. If given, file is loaded and no data-base entry will be used, even if the name matches. Defaults to None.
             device (torch.device, optional): Defaults to "cpu".
-            init_lookup_wavelengths (torch.Tensor, optional): optional list of wavelengths to generate an initial lookup table. Defaults to None.
+            init_lookup_wavelengths (torch.Tensor, optional): deprecated, has no effect (evaluation is vectorized). Defaults to None.
 
         Raises:
             ValueError: Unknown material or unknown dispersion model type
@@ -300,7 +302,7 @@ class MatDatabase(MaterialBase):
         self.type = dat["type"]
         self.wl_dat = torch.Tensor([])
         self.eps_dat = torch.Tensor([])
-        self.lookup_eps = {}
+        self._warned_range = False
 
         # load refractive index model.
         # currently supported: tabulated data and Sellmeier model.
@@ -313,7 +315,10 @@ class MatDatabase(MaterialBase):
             )
             self.model_type = "data"
             self.coeff = []
-            self.wl_range = [torch.min(self.wl_dat), torch.max(self.wl_dat)]
+            self.wl_range = [
+                float(torch.min(self.wl_dat)),
+                float(torch.max(self.wl_dat)),
+            ]
 
         # - Sellmeier
         elif self.type.split()[0] == "formula":
@@ -327,10 +332,15 @@ class MatDatabase(MaterialBase):
                 )
             )
 
-        # optionally initialize wavelength lookup
+        # `init_lookup_wavelengths` is kept for backwards compatibility only:
+        # the permittivity is evaluated vectorized, so no lookup table is used.
         if init_lookup_wavelengths is not None:
-            for wl in init_lookup_wavelengths:
-                _eps = self._get_eps_single_wl(wl)
+            warnings.warn(
+                "`init_lookup_wavelengths` is deprecated and has no effect: "
+                "permittivities are evaluated vectorized without a lookup table.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
 
     def __repr__(self, verbose: bool = False):
         """description about material"""
@@ -352,10 +362,6 @@ class MatDatabase(MaterialBase):
         self.wl_dat = self.wl_dat.to(device)
         self.eps_dat = self.eps_dat.to(device)
 
-        # transfer the lookup table
-        for _w in self.lookup_eps:
-            self.lookup_eps[_w] = self.lookup_eps[_w].to(device)
-
     def _eval(self, wavelength):
         """evaluate refractiveindex.info model"""
 
@@ -366,15 +372,12 @@ class MatDatabase(MaterialBase):
 
         # - Sellmeier
         elif self.model_type == "sellmeier":
-            eps = 1 + self.coeff[0]
-
-            def g(c1, c2, w):
-                return c1 * (w**2) / (w**2 - c2**2)
-
+            # wavelength factor 1/1000: nm --> microns
+            wl_mu_sq = (wavelength / 1000.0) ** 2
+            eps = 1 + self.coeff[0] + torch.zeros_like(wl_mu_sq)
             for i in range(1, len(self.coeff), 2):
-                # wavelength factor 1/1000: nm --> microns
-                wl_mu = wavelength / 1000.0
-                eps += g(self.coeff[i], self.coeff[i + 1], wl_mu)
+                c1, c2 = self.coeff[i], self.coeff[i + 1]
+                eps = eps + c1 * wl_mu_sq / (wl_mu_sq - c2**2)
 
         else:
             raise ValueError(
@@ -383,35 +386,49 @@ class MatDatabase(MaterialBase):
 
         return eps
 
-    def _get_eps_single_wl(self, wavelength):
-        # memoize evaluations
-        wl_key = float(wavelength)
+    def _check_range(self, wavelength):
+        """Warn (once per material) if `wavelength` leaves the validity range.
 
-        if wl_key in self.lookup_eps:
-            eps = self.lookup_eps[wl_key]
-        else:
-            _eps = self._eval(wavelength)
-            eps = torch.as_tensor(_eps, dtype=DTYPE_COMPLEX, device=self.device)
-            self.lookup_eps[wl_key] = eps
-
-        return eps
+        Outside the tabulated range, the permittivity is held constant at the
+        value of the closest data point; Sellmeier models are evaluated but
+        are not validated there.
+        """
+        if self._warned_range or wavelength.numel() == 0:
+            return
+        wl_min = float(wavelength.detach().min())
+        wl_max = float(wavelength.detach().max())
+        lo, hi = self.wl_range
+        if wl_min < lo or wl_max > hi:
+            self._warned_range = True
+            if self.model_type == "data":
+                behaviour = "constant extrapolation of the closest data point"
+            else:
+                behaviour = "model evaluated outside its validity range"
+            warnings.warn(
+                "Material '{}': wavelength(s) {:.1f}nm - {:.1f}nm outside the "
+                "available range {:.1f}nm - {:.1f}nm ({}).".format(
+                    self.__name__, wl_min, wl_max, lo, hi, behaviour
+                ),
+                stacklevel=3,
+            )
 
     def get_epsilon(self, wavelength):
         """get permittivity at `wavelength`
 
+        Evaluation is vectorized and differentiable with respect to
+        `wavelength`. A warning is issued (once per material instance) if
+        `wavelength` is outside the range of the data or model.
+
         Args:
-            wavelength (float): in nm
+            wavelength (float or torch.Tensor): in nm, scalar or 1D
 
         Returns:
-            torch.Tensor: complex permittivity tensor at `wavelength`
+            torch.Tensor: complex permittivity at `wavelength` (complex128)
         """
         wavelength = torch.as_tensor(wavelength, dtype=DTYPE_FLOAT, device=self.device)
         wavelength = wavelength.squeeze()
-        
-        # multiple wavelengths
-        if len(torch.as_tensor(wavelength).shape) == 1:
-            eps = torch.stack([self._get_eps_single_wl(wl) for wl in wavelength], dim=0)
-        else:
-            eps = self._get_eps_single_wl(wavelength)
 
-        return eps
+        self._check_range(wavelength)
+        eps = self._eval(wavelength)
+
+        return torch.as_tensor(eps, device=self.device).to(dtype=DTYPE_COMPLEX)

@@ -22,11 +22,13 @@ simulations.
 
 TorchGDM compatibility
 ----------------------
-The GPM extraction helpers live in ``torchgdm.struct.gpm_tools`` from torchgdm
-0.58 onwards, and in ``torchgdm.struct.eff_model_tools`` up to torchgdm 0.57.
-They are resolved through :func:`_import_gpm_tool`, so both layouts work.
-:func:`patch_torchgdm_autodiff` likewise discovers the solver classes that
-currently define the interaction matrix, and warns when it cannot patch them.
+The GPM extraction helpers live in ``torchgdm.gpm`` from torchgdm 0.64 on, in
+``torchgdm.struct.gpm_tools`` for torchgdm 0.58 - 0.63, and in
+``torchgdm.struct.eff_model_tools`` up to torchgdm 0.57. They are resolved
+through :func:`_import_gpm_tool`, so all layouts work.
+:func:`patch_torchgdm_autodiff` is not needed from torchgdm 0.62 on (its solvers
+are autograd-safe); for older versions it discovers the solver classes that
+define the interaction matrix, and warns when it cannot patch them.
 
 Typical usage
 -------------
@@ -95,7 +97,7 @@ def _torchgdm_version():
 
 
 #: first torchgdm version whose linear solvers are autograd-safe without patches
-_TG_NATIVE_AUTODIFF_VERSION = (0, 64)
+_TG_NATIVE_AUTODIFF_VERSION = (0, 62)
 
 
 def _torchgdm_version_tuple():
@@ -856,7 +858,7 @@ def patch_torchgdm_autodiff():
         the list of torchgdm class names that were actually patched. A target
         that could not be applied is reported via :class:`UserWarning` rather
         than skipped silently, so a torchgdm rename fails visibly.
-        ``"native_autodiff"`` is ``True`` for torchgdm >= 0.64, which needs no
+        ``"native_autodiff"`` is ``True`` for torchgdm >= 0.62, which needs no
         patch; nothing is patched then.
     """
     report = {
@@ -867,9 +869,10 @@ def patch_torchgdm_autodiff():
     }
 
     if _torchgdm_version_tuple() >= _TG_NATIVE_AUTODIFF_VERSION:
-        # torchgdm >= 0.64 builds the interaction matrix out of place and its
-        # solvers are autograd-safe; the patches below target the old
-        # internals and must not be applied (signatures changed).
+        # torchgdm >= 0.62 (rewritten linear systems) gives correct gradients
+        # through all solvers without patches (checked against finite
+        # differences for 0.63 and 0.64). The patches below replace methods of
+        # the old internals and must not be applied there.
         report["native_autodiff"] = True
         return report
 
@@ -1158,8 +1161,8 @@ if _tg_available is not None:
         def __init__(
             self,
             mie_particle,
-            wavelengths: torch.Tensor,
-            r_gpm: torch.Tensor,
+            wavelengths: torch.Tensor = None,
+            r_gpm: torch.Tensor = None,
             r_probe: torch.Tensor = None,
             n_src_pw_angles: int = 12,
             r_probe_add: float = 20,  # nm
@@ -1204,11 +1207,32 @@ if _tg_available is not None:
                 Enable progress bar.
             **kwargs
                 Forwarded to GPM extraction backend.
+
+            Notes
+            -----
+            torchgdm re-creates GPM structures through the constructor
+            signature of ``StructGPM3D`` (``positions, gpm_dicts, ...``), e.g.
+            in ``copy(positions)``. If the first argument is not a
+            ``pymiediff.Particle``, the arguments are passed on to
+            ``StructGPM3D`` unchanged: the GPMs are already extracted then.
             """
-            from torchgdm.tools.misc import get_default_device
+            if not isinstance(mie_particle, pmd.Particle):
+                base_kwargs = dict(kwargs)
+                if device is not None:
+                    base_kwargs["device"] = device
+                base_params = inspect.signature(tg.struct.StructGPM3D.__init__).parameters
+                if "progress_bar" in base_params:
+                    base_kwargs["progress_bar"] = progress_bar
+                tg.struct.StructGPM3D.__init__(
+                    self, mie_particle, wavelengths, **base_kwargs
+                )
+                return
+            if wavelengths is None or r_gpm is None:
+                raise TypeError(
+                    "StructAutodiffMieGPM3D requires `wavelengths` and `r_gpm`."
+                )
 
             # --- preparation, tensor conversion
-            assert type(mie_particle) == pmd.Particle, "Requires pymiediff particle"
             if device is not None:
                 mie_particle.set_device(device)
             device = mie_particle.device
