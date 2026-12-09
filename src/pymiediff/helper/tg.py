@@ -82,7 +82,8 @@ else:
 # still only provides the old module. The GPM extraction helpers are looked up in
 # both layouts, so one pymiediff install works against either torchgdm version.
 _TG_GPM_TOOL_PATHS = (
-    "torchgdm.struct.gpm_tools.extract_gpms",  # torchgdm >= 0.58
+    "torchgdm.gpm",  # torchgdm >= 0.64
+    "torchgdm.struct.gpm_tools.extract_gpms",  # torchgdm 0.58 - 0.63
     "torchgdm.struct.gpm_tools",  # torchgdm >= 0.58 (re-export)
     "torchgdm.struct.eff_model_tools",  # torchgdm <= 0.57
 )
@@ -91,6 +92,23 @@ _TG_GPM_TOOL_PATHS = (
 def _torchgdm_version():
     """Return the installed torchgdm version, or "unknown" if unavailable."""
     return getattr(importlib.import_module("torchgdm"), "__version__", "unknown")
+
+
+#: first torchgdm version whose linear solvers are autograd-safe without patches
+_TG_NATIVE_AUTODIFF_VERSION = (0, 64)
+
+
+def _torchgdm_version_tuple():
+    """Installed torchgdm version as ``(major, minor)``; ``(0, 0)`` if unknown."""
+    parts = []
+    for tok in str(_torchgdm_version()).split(".")[:2]:
+        digits = "".join(c for c in tok if c.isdigit())
+        if not digits:
+            break
+        parts.append(int(digits))
+    while len(parts) < 2:
+        parts.append(0)
+    return tuple(parts) if parts[0] or parts[1] else (0, 0)
 
 
 def _import_gpm_tool(name):
@@ -130,11 +148,31 @@ def _import_gpm_tool(name):
         "Could not find GPM extraction helper '{}' in any known torchgdm "
         "location (torchgdm {}). The GPM tools moved from "
         "`torchgdm.struct.eff_model_tools` to `torchgdm.struct.gpm_tools` in "
-        "torchgdm 0.58. Tried:\n  ".format(name, _torchgdm_version())
+        "torchgdm 0.58, and to `torchgdm.gpm` in 0.64. Tried:\n  ".format(name, _torchgdm_version())
         + "\n  ".join(failures)
         + "\nPlease install a supported torchgdm version (`pip install "
         "--upgrade torchgdm`)."
     )
+
+
+def _gpm_fit_defaults_autodiff(extract_func, kwargs):
+    """Default GPM fits to torchgdm's unconstrained (differentiable) variant.
+
+    torchgdm 0.64 made GPM extraction passive and reciprocal by default. Both
+    projections detach the result from the autograd graph, which would
+    silently break gradients through :class:`StructAutodiffMieGPM3D`. Keep
+    the differentiable fit unless the caller chose otherwise.
+    """
+    try:
+        params = inspect.signature(extract_func).parameters
+    except (TypeError, ValueError):
+        return kwargs
+    kwargs = dict(kwargs)
+    if "passivity" in params:
+        kwargs.setdefault("passivity", "none")
+    if "reciprocal" in params:
+        kwargs.setdefault("reciprocal", False)
+    return kwargs
 
 
 def _resolve_mie_backend(mie_particle, backend):
@@ -553,14 +591,22 @@ def extract_GPM_sphere_miediff(
     progress_bar : bool, default=True
         Enable tqdm progress bar.
     **kwargs
-        Forwarded to ``torchgdm.struct.gpm_tools.extract_gpm_from_fields``
-        (``torchgdm.struct.eff_model_tools.extract_gpm_from_fields`` on
-        torchgdm <= 0.57).
+        Forwarded to torchgdm's ``extract_gpm_from_fields`` (in
+        ``torchgdm.gpm`` since 0.64, ``torchgdm.struct.gpm_tools`` in
+        0.58 - 0.63, ``torchgdm.struct.eff_model_tools`` before).
 
     Returns
     -------
     dict
         GPM dictionary compatible with torchgdm structures.
+
+    Notes
+    -----
+    torchgdm >= 0.64 constrains GPM fits to be passive and reciprocal by
+    default. That constrained fit is not differentiable (the GPM loses its
+    autograd graph), so this function requests the unconstrained fit
+    (``passivity="none", reciprocal=False``) unless these arguments are given
+    explicitly. Passing them enables the constraint at the cost of autodiff.
     """
     DEFAULT_R_GPM = 36
     DEFAULT_R_PROBE_PHI = 36
@@ -569,6 +615,7 @@ def extract_GPM_sphere_miediff(
     from torchgdm.env import EnvHomogeneous3D
 
     extract_gpm_from_fields = _import_gpm_tool("extract_gpm_from_fields")
+    kwargs = _gpm_fit_defaults_autodiff(extract_gpm_from_fields, kwargs)
 
     # --- preparation, tensor conversion
     assert type(mie_particle) == pmd.Particle, "Requires pymiediff particle"
@@ -809,12 +856,22 @@ def patch_torchgdm_autodiff():
         the list of torchgdm class names that were actually patched. A target
         that could not be applied is reported via :class:`UserWarning` rather
         than skipped silently, so a torchgdm rename fails visibly.
+        ``"native_autodiff"`` is ``True`` for torchgdm >= 0.64, which needs no
+        patch; nothing is patched then.
     """
     report = {
         "_get_full_Gdotalpha": [],
         "_zero_fill_nonpolarizable_fields": [],
         "solve": [],
+        "native_autodiff": False,
     }
+
+    if _torchgdm_version_tuple() >= _TG_NATIVE_AUTODIFF_VERSION:
+        # torchgdm >= 0.64 builds the interaction matrix out of place and its
+        # solvers are autograd-safe; the patches below target the old
+        # internals and must not be applied (signatures changed).
+        report["native_autodiff"] = True
+        return report
 
     try:
         import torchgdm.linearsystem as ls

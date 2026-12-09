@@ -97,13 +97,19 @@ def get_truncution_criteroin_pena2009(k0, r_layers, eps_layers, eps_env):
     Notes
     -----
     Uses
-    ``Nmax = max_l(max(Nstop, |m_l x_l|, |m_l x_{l-1}|)) + 15``
+    ``Nmax = max_l(max(Nstop, |m_l x_l|, |m_l x_{l-1}|))``
     with host-medium size parameters.
+
+    Peña & Pal (2009) add ``+ 15`` to this value. That margin is the start
+    index of the ``D1`` downward recurrence, not the number of series terms,
+    so it is applied inside :func:`pymiediff.special.pena_D1_n` instead. The
+    series itself converges to machine precision at the order returned here.
     """
     k0 = torch.as_tensor(k0)
-    r_layers = torch.as_tensor(r_layers)
-    eps_layers = torch.as_tensor(eps_layers)
-    eps_env = torch.as_tensor(eps_env)
+    device = k0.device
+    r_layers = torch.as_tensor(r_layers, device=device)
+    eps_layers = torch.as_tensor(eps_layers, device=device)
+    eps_env = torch.as_tensor(eps_env, device=device)
 
     # expected broadcast-ready shapes:
     #   k0:        (1, N_k0)
@@ -141,8 +147,19 @@ def get_truncution_criteroin_pena2009(k0, r_layers, eps_layers, eps_env):
     m_x_prev = torch.abs(k0.unsqueeze(1) * n_layers * r_prev.unsqueeze(-1))
 
     n_raw = torch.maximum(n_stop, torch.maximum(m_x_l.max(), m_x_prev.max()))
-    n_max = int(torch.round(n_raw + 15.0).item())
+    n_max = int(torch.ceil(n_raw).item())
     return n_max
+
+
+def i_pow(n, dtype=torch.complex128):
+    """Exact ``1j**n`` for an integer tensor ``n``.
+
+    ``1j**n`` on an integer tensor is evaluated in the default complex dtype
+    (complex64) via ``exp(n log 1j)``, which gives errors of ~1e-7.
+    """
+    n = torch.as_tensor(n)
+    table = torch.tensor([1.0, 1.0j, -1.0, -1.0j], dtype=dtype, device=n.device)
+    return table[torch.remainder(n.long(), 4)]
 
 
 # --- plane wave VSH expansion
@@ -169,7 +186,7 @@ def plane_wave_expansion(n):
 
     n_all = torch.arange(1, n_max + 1)
 
-    a_pw_n = 1j**n_all * (2 * n_all + 1) / (n_all * (n_all + 1))
+    a_pw_n = i_pow(n_all) * (2 * n_all + 1) / (n_all * (n_all + 1))
 
     return dict(a_pw_n=a_pw_n)
 

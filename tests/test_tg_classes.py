@@ -410,6 +410,7 @@ class TestTorchGDMApiCompat(unittest.TestCase):
     """
 
     _ACCEPTED_MODULES = (
+        "torchgdm.gpm",
         "torchgdm.struct.gpm_tools",
         "torchgdm.struct.eff_model_tools",
     )
@@ -453,6 +454,11 @@ class TestTorchGDMApiCompat(unittest.TestCase):
         report = patch_torchgdm_autodiff()
 
         self.assertIsInstance(report, dict)
+        if report.get("native_autodiff"):
+            # torchgdm >= 0.64: autograd-safe, nothing may be patched
+            for key in ("_get_full_Gdotalpha", "_zero_fill_nonpolarizable_fields", "solve"):
+                self.assertEqual(report[key], [])
+            return
         self.assertEqual(
             report["_get_full_Gdotalpha"],
             sorted(report["_get_full_Gdotalpha"]),
@@ -493,6 +499,69 @@ class TestTorchGDMApiCompat(unittest.TestCase):
                 {"sim", "G_func", "wavelength"} <= params,
                 msg=f"{cls_name} defines a compatible signature but was not patched",
             )
+
+    def test_gpm_keeps_autograd_graph(self):
+        """The extracted GPM must stay differentiable w.r.t. particle radius.
+
+        torchgdm 0.64 made GPM fits passive and reciprocal by default, which
+        detaches the result; the bridge must request the differentiable fit.
+        """
+        r = torch.tensor(40.0, requires_grad=True)
+        particle = pmd.Particle(
+            mat_env=1.0, r_core=r, mat_core=pmd.materials.MatConstant(3.5**2)
+        )
+        struct = pmd.helper.tg.StructAutodiffMieGPM3D(
+            particle,
+            wavelengths=torch.tensor([600.0]),
+            r_gpm=8,
+            n_src_pw_angles=3,
+            verbose=False,
+            progress_bar=False,
+        )
+        gpm = struct.gpm_dict[0]["GPM_N6xN6"]
+        self.assertTrue(gpm.requires_grad)
+        (g,) = torch.autograd.grad(gpm.abs().sum(), r)
+        self.assertTrue(torch.isfinite(g).all())
+        self.assertGreater(float(g.abs()), 0.0)
+
+    def test_coupled_simulation_gradient_matches_finite_difference(self):
+        """Gradients through a coupled torchgdm simulation match FD."""
+        import torchgdm as tg
+
+        from pymiediff.helper.tg import patch_torchgdm_autodiff
+
+        patch_torchgdm_autodiff()
+        wl = torch.tensor([600.0])
+
+        def ecs(r_core):
+            p1 = pmd.Particle(
+                mat_env=1.0, r_core=r_core, mat_core=pmd.materials.MatConstant(3.5**2)
+            )
+            p2 = pmd.Particle(
+                mat_env=1.0,
+                r_core=torch.tensor(50.0),
+                mat_core=pmd.materials.MatConstant(2.0**2),
+            )
+            s1 = pmd.helper.tg.StructAutodiffMieEffPola3D(p1, wavelengths=wl, verbose=False)
+            s2 = pmd.helper.tg.StructAutodiffMieEffPola3D(
+                p2, wavelengths=wl, verbose=False
+            ).translate([250.0, 0, 0])
+            sim = tg.simulation.Simulation(
+                structures=[s1, s2],
+                environment=tg.env.freespace_3d.EnvHomogeneous3D(env_material=1.0),
+                illumination_fields=[
+                    tg.env.freespace_3d.PlaneWave(e0p=1.0, e0s=0.0, inc_angle=0.0)
+                ],
+                wavelengths=wl,
+            )
+            sim.run(verbose=False, progress_bar=False)
+            return sim.get_spectra_crosssections(progress_bar=False)["ecs"].sum()
+
+        r = torch.tensor(60.0, requires_grad=True)
+        (g,) = torch.autograd.grad(ecs(r), r)
+        h = 0.5
+        fd = (ecs(torch.tensor(60.0 + h)) - ecs(torch.tensor(60.0 - h))) / (2 * h)
+        self.assertLess(abs(float(g) - float(fd)) / abs(float(fd)), 5e-3)
 
     def test_gpm_struct_and_simulation_match_mie(self):
         """End-to-end: a GPM structure reproduces the native Mie extinction."""

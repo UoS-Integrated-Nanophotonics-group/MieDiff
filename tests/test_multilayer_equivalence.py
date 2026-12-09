@@ -86,15 +86,9 @@ def test_multilayer_split_equivalence_spectra_and_nearfields():
     r_probe_np = r_probe.detach().cpu().numpy()
 
     def _scattnlay_fields(r_layers, eps_layers):
-        mie = pmd.multishell.mie_coefficients(
-            k0=k0,
-            r_layers=r_layers,
-            eps_layers=eps_layers,
-            eps_env=eps_env,
-            backend="pena",
-        )
-        n_max_use = int(mie["n_max"].item())
-
+        # scattnlay's `nmax` follows Peña & Pal and includes the +15 recurrence
+        # margin (pymiediff applies that margin inside the D1 recurrence), so
+        # let scattnlay pick its own truncation; both are converged.
         r_l = r_layers.detach().cpu().numpy().astype(float)
         n_layers = torch.sqrt(eps_layers).detach().cpu().numpy().astype(complex)
         E_out = []
@@ -104,7 +98,6 @@ def test_multilayer_split_equivalence_spectra_and_nearfields():
                 (k[ik] * r_l).astype(float),
                 (n_layers / n_env_np).astype(complex),
                 *(k[ik] * r_probe_np).T,
-                nmax=n_max_use,
             )
             E_out.append(torch.as_tensor(E_scnl, dtype=torch.complex128))
             H_out.append(torch.as_tensor(H_scnl, dtype=torch.complex128))
