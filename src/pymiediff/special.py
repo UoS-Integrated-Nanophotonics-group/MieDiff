@@ -35,7 +35,6 @@ def _expand_n_z(n, z, **kwargs):
         ``(_n_range, _z)`` where ``_n_range`` is ``0..n`` and ``_z`` has a
         leading singleton order axis.
     """
-    _z = torch.as_tensor(z, device=z.device)
     _z = torch.atleast_1d(z)
     # add order dimension (first dim.)
     _z = _z.unsqueeze(0)
@@ -46,9 +45,6 @@ def _expand_n_z(n, z, **kwargs):
     _n_range = torch.arange(_n + 1, device=z.device)
     _n_range = _n_range[(...,) + (None,) * (_z.ndim - _n_range.ndim)]
     return _n_range, _z
-
-def _expand_n_z_l(n, z, l, **kwargs):
-    return
 
 
 def bessel2ndDer(n: torch.Tensor, z: torch.Tensor, bessel, **kwargs):
@@ -68,8 +64,8 @@ def bessel2ndDer(n: torch.Tensor, z: torch.Tensor, bessel, **kwargs):
     torch.Tensor
         Second derivative with respect to ``z``.
     """
-    z[z == 0] = 1e-10
-    z = np.nan_to_num(z, nan=1e-10)
+    # copy: never write into `z`, which shares memory with the caller's tensor
+    z = np.where(z == 0, 1e-10, z)
     return (1 / z**2) * ((n**2 - n - z**2) * bessel(n, z) + 2 * z * bessel(n + 1, z))
 
 
@@ -1298,7 +1294,7 @@ def pi_tau(n: int, mu: torch.Tensor, **kwargs):
 
     # keep original shape to reshape later
     orig_shape = mu.shape
-    mu_flat = mu.view(-1)  # 1D for iteration
+    mu_flat = mu.reshape(-1)  # 1D for iteration
     L = mu_flat.shape[0]
 
     # build pi/tau without in-place writes (autograd-safe)
@@ -1319,8 +1315,8 @@ def pi_tau(n: int, mu: torch.Tensor, **kwargs):
         tau_list.append(tau_next)
 
     # return shapes with order dim first and without the n=0 slot
-    pi = torch.stack(pi_list, dim=0).view((n_max + 1,) + orig_shape)
-    tau = torch.stack(tau_list, dim=0).view((n_max + 1,) + orig_shape)
+    pi = torch.stack(pi_list, dim=0).reshape((n_max + 1,) + orig_shape)
+    tau = torch.stack(tau_list, dim=0).reshape((n_max + 1,) + orig_shape)
     return pi, tau
 
 
@@ -1407,249 +1403,6 @@ def vsh(n_max, k0, n_medium, r, theta, phi, kind, epsilon=1e-8):
     )
 
     return M_o1n, M_e1n, N_o1n, N_e1n
-
-
-def D1n_torch(
-    n: torch.Tensor,
-    z: torch.Tensor,
-    n_add="auto",
-    n_add_min=10,
-    n_add_max=35,
-    eps=1e-10,
-    precision="double",
-    **kwargs,
-):
-    """Vectorized D(1)n logrithmic derivative via downward recurrence
-
-    Args:
-        n (torch.Tensor or int): integer order(s)
-        z (torch.Tensor): complex (or real) arguments to evalute
-        n_add (str or int): 'auto' or integer extra depth for the downward recurrence.
-                           'auto' picks a default based on max|z|. defaults to "auto"
-        n_add_min (int): Minimum additional starting order. Defaults to 10.
-        n_add_max (int): Maximum additional starting order. Defaults to 35.
-        eps (float): minimum value for abs(z) to avoid numerical instability
-        precision (str): "single" our "double". defaults to "double".
-        kwargs: other kwargs are ignored
-
-    Returns:
-        torch.Tensor: tensor of same shape of input z + (n_max+1,) dimension, where last dim indexes the order n=0..n_max.
-
-    """
-    _n, _z = _expand_n_z(n, z)
-    n_max = _n.max().item()
-    assert n_max >= 0
-
-    # dtypes
-    if precision.lower() == "single":
-        dtype_f = torch.float32
-        dtype_c = torch.complex64
-    else:
-        dtype_f = torch.float64
-        dtype_c = torch.complex128
-
-    _z = _z.to(dtype=dtype_c)
-
-    # add epsilon to small values for numerical stability
-    _z = torch.where(_z.abs() < eps, eps * torch.ones_like(_z), _z)
-
-    # some empirical automatic starting order guess
-    if n_add.lower() == "auto":
-        n_add = max(n_add_min, int(1.5 * torch.abs(z).detach().cpu().max()))
-        if n_add > n_add_max:
-            n_add = n_add_max
-
-    D1ns = []
-
-    D1_n = torch.ones_like(_z, dtype=dtype_c) * 0.0
-    D1_nm1 = torch.zeros_like(_z, dtype=dtype_c)
-
-    for _n in range(n_max + n_add, 0, -1):
-        D1_nm1 = _n/_z - 1/(D1_n + _n/_z)
-        D1_n = D1_nm1
-        if _n <= n_max + 1:
-            D1ns.append(D1_n[-1, ...])
-
-
-	# inverse order and convert to tensor
-    D1ns = torch.stack(D1ns[::-1], dim=0)  # first dim: order n
-    return D1ns
-
-
-
-def D3n_torch(
-    n: torch.Tensor,
-    z: torch.Tensor,
-    D1ns: torch.Tensor,
-    eps=1e-10,
-    precision="double",
-    **kwargs,
-):
-    _n, _z = _expand_n_z(n, z)
-    n_max = _n.max().item()
-    assert n_max >= 0
-
-    # dtypes
-    if precision.lower() == "single":
-        dtype_f = torch.float32
-        dtype_c = torch.complex64
-    else:
-        dtype_f = torch.float64
-        dtype_c = torch.complex128
-
-    _z = _z.to(dtype=dtype_c)
-
-    # add epsilon to small values for numerical stability
-    _z = torch.where(_z.abs() < eps, eps * torch.ones_like(_z), _z)
-
-    # instead splitting z into real and imag, could we just use exp
-    # below is from top right page 5 of Mackowski et al (https://doi.org/10.1364/AO.29.001551)
-    psixi0 = -1j * torch.exp(1j*z)*torch.sin(z)
-    # psixi0 = 0.5*(1 - (torch.cos(2*_z[-1, ...].real) + 1j*torch.sin(2*_z[-1, ...].real)*torch.exp(-2*_z[-1, ...].imag)))
-    D3ns = []
-
-    D3ns.append(1j*torch.ones_like(_z[-1, ...]))
-
-    psixis = []
-
-    psixis.append(psixi0)
-
-    if n_max > 0:
-        for n_iter in range(1, n_max + 1):
-            psixis.append(
-                psixis[n_iter - 1] * ((n_iter/_z[-1, ...]) - D1ns[n_iter - 1]) * ((n_iter/_z[-1, ...]) - D3ns[n_iter - 1])
-            )
-
-            D3ns.append(
-                D1ns[n_iter] + 1j/psixis[n_iter]
-            )
-
-    D3ns = torch.stack(D3ns, dim=0)  # first dim: order n
-    psixis = torch.stack(psixis, dim=0)  # first dim: order n
-
-    return D3ns, psixis
-
-
-def Ql_torch(
-    n: torch.Tensor,
-    l: torch.Tensor,
-    m: torch.Tensor,
-    x: torch.Tensor,
-    eps=1e-10,
-    **kwargs
-):
-    # TODO make automatic using
-    # Wiscombe, Warren J. "Improved Mie scattering algorithms."
-    # Applied optics 19.9 (1980): 1505-1509.
-    n_max = 10
-
-    l_max = 10
-
-    Qls = []
-
-    for l_iter in range(1, l_max + 1):
-
-        # get z1 and z2 for coresponding l TODO fix vectorisation
-        z1 = m[:,l_iter-1,...] * x[:,l_iter-2,...] # or m[-1,l_iter-1,...] ???
-        z2 = m[:,l_iter-1,...] * x[:,l_iter-1,...]
-
-        # calculate D1 and D3 for z1 and z2
-
-        D1n_z1 = D1n_torch(n, z1) # downwards recurrence
-        D1n_z2 = D1n_torch(n, z2) # downwards recurrence
-
-        D3n_z1 = D3n_torch(n, z1, D1n_z1) # upwards recurrence
-        D3n_z2 = D3n_torch(n, z2, D1n_z2) # upwards recurrence
-
-        # use z1 and z2 for zero order
-        Qls.append(
-            ((torch.exp(-2j*z1[-1, ...].real)-torch.exp(-2j*z1[-1, ...].imag))/(torch.exp(-2j*z2[-1, ...].real)-torch.exp(-2j*z2[-1, ...].real))) * torch.exp(-2*(z2[-1, ...].imag-z1[-1, ...].imag))
-        )
-
-        # use z1 and z2 for higher orders, upwards recurrence
-        if n_max > 0:
-            for n_iter in range(1, n_max + 1):
-                Qls.append(
-                    Qls[n_iter-1] * torch.square(x[l_iter-2]/x[l_iter-1]) \
-                        * ((z2*D1n_z2[n_iter-1] + n_iter)/(z1*D1n_z1[n_iter-1] + n_iter)) \
-                        * ((n_iter - z2*D3n_z2[n_iter-2])/(n_iter - z1*D3n_z1[n_iter-2]))
-                )
-
-        # Do somthing for each l, append to 2d list? I dont know how to avoid in-place modif. error
-
-
-    Qls = torch.stack(Qls, dim=0) # TODO fix vectorisation
-
-    return Qls
-
-
-def psi_torch_logdir(
-    n: torch.Tensor,
-    l: torch.Tensor,
-    m: torch.Tensor,
-    x: torch.Tensor,
-    eps=1e-10,
-    **kwargs
-):
-    # TODO make automatic using
-    # Wiscombe, Warren J. "Improved Mie scattering algorithms."
-    # Applied optics 19.9 (1980): 1505-1509.
-    n_max = 10
-
-    psis = []
-
-    xL = x[-1, ...] # get last size parameter i.e. l=L
-
-    D1n_xL = D1n_torch(n, xL) # downwards recurrence
-
-    # zero order
-    psis.append(
-        torch.sin(xL)
-    )
-
-    if n_max > 0:
-        for n_iter in range(1, n_max + 1):
-            psis.append(
-                psis[n_iter-2] * (n_iter/xL - D1n_xL[n_iter-2])
-            )
-
-    psis = torch.stack(psis, dim=0) # first dim: order n (just n as only one l: L)
-
-
-def xi_torch_logdir(
-    n: torch.Tensor,
-    l: torch.Tensor,
-    m: torch.Tensor,
-    x: torch.Tensor,
-    eps=1e-10,
-    **kwargs
-):
-    # TODO make automatic using
-    # Wiscombe, Warren J. "Improved Mie scattering algorithms."
-    # Applied optics 19.9 (1980): 1505-1509.
-    n_max = 10
-    l_max = 10
-
-    xis = []
-
-    xL = x[-1, ...] # get last size parameter i.e. l=L NOTE !This could be done outside the function!
-
-    D1n_xL = D1n_torch(n, xL) # downwards recurrence
-    D3n_xL = D3n_torch(n, xL, D1n_xL) # upwards recurrence
-
-    #zero order
-    xis.append(
-        torch.sin(xL) - 1j*torch.cos(xL)
-    )
-
-    if n_max > 0:
-        for n_iter in range(1, n_max + 1):
-            xis.append(
-                xis[n_iter-2]*(n_iter/xL - D3n_xL[n_iter-2])
-            )
-
-    xis = torch.stack(xis, dim=0) # first dim: order n (just n as only one l: L)
-
 
 
 def vsh_pena(

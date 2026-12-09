@@ -21,6 +21,8 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
  - torchgdm 0.64 support: new GPM tools location, and GPM structures stay differentiable.
    `patch_torchgdm_autodiff()` is no longer needed (and does nothing) from torchgdm 0.62 on.
    `copy()` of a `StructAutodiffMieGPM3D` works again (torchgdm >= 0.63).
+ - materials: `list_available_materials(verbose=True)`, the plot functions and numpy scalars
+   as `Particle` materials work; empty names and unsupported formulas raise a clear error.
 
 ### Changed
 
@@ -28,6 +30,9 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
    spectra), and without a cache (which broke repeated gradients w.r.t. the wavelength). A
    warning is shown outside the tabulated / validity range. `init_lookup_wavelengths` is
    deprecated (no effect).
+ - `get_truncution_criteroin_*` renamed to `get_truncation_criterion_*` (old names
+   deprecated); unused experimental functions removed from `pymiediff.special`; a warning
+   for ambiguous permittivity array shapes.
  - fewer Mie orders by default (the series no longer includes the recurrence safety margin):
    about 1.8x faster, same accuracy; the returned `n_max` is smaller.
  - `backend="torch"` is about 2x slower for small particles (it runs the `pena` solver).

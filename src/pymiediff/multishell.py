@@ -484,7 +484,9 @@ def _broadcast_mie_config(k0, r_c, r_s, eps_c, eps_s, eps_env):
     return k0, r_c, r_s, eps_c, eps_s, eps_env
 
 
-def _as_layer_inputs(r_c, r_s, eps_c, eps_s, r_layers=None, eps_layers=None):
+def _as_layer_inputs(
+    r_c, r_s, eps_c, eps_s, r_layers=None, eps_layers=None, n_k0=None
+):
     """Normalize legacy core/shell inputs to layer arrays.
 
     Parameters
@@ -493,6 +495,8 @@ def _as_layer_inputs(r_c, r_s, eps_c, eps_s, r_layers=None, eps_layers=None):
         Legacy core/shell inputs.
     r_layers, eps_layers : tensor-like or None
         Multilayer inputs.
+    n_k0 : int, optional
+        Number of wavevectors, used only to detect ambiguous 1D ``eps_c``.
 
     Returns
     -------
@@ -523,6 +527,21 @@ def _as_layer_inputs(r_c, r_s, eps_c, eps_s, r_layers=None, eps_layers=None):
 
     eps_c_t = torch.as_tensor(eps_c)
     eps_s_t = torch.as_tensor(eps_s)
+
+    # 1D eps with N_part == N_k0: per-particle constant or spectral?
+    if (
+        eps_c_t.ndim == 1
+        and eps_c_t.shape == r_c_t.shape
+        and r_c_t.numel() > 1
+        and n_k0 == r_c_t.numel()
+    ):
+        warnings.warn(
+            "Ambiguous 1D `eps_c`: its length equals both the number of "
+            "particles and len(k0). Interpreting it as one constant "
+            "permittivity per particle. Pass a 2D (N_part, N_k0) array to "
+            "use a spectral permittivity.",
+            stacklevel=3,
+        )
 
     # choose L=1 when core and shell are exactly equal, otherwise L=2
     if torch.equal(r_c_t, r_s_t):
@@ -631,6 +650,14 @@ def _broadcast_mie_layers(k0, r_layers, eps_layers, eps_env):
             raise ValueError("`eps_layers` with 1D shape must match number of layers.")
         eps_layers = eps_layers.view(1, n_layers, 1).broadcast_to(n_part, n_layers, n_k0)
     elif eps_layers.ndim == 2:
+        if n_part == n_layers == n_k0 > 1:
+            warnings.warn(
+                "Ambiguous 2D `eps_layers`: N_part == L == len(k0), so the "
+                "shape matches both (N_part, L) and (L, N_k0). Interpreting "
+                "it as (N_part, L). Pass a 3D (N_part, L, N_k0) array to "
+                "avoid the ambiguity.",
+                stacklevel=3,
+            )
         if eps_layers.shape == (n_part, n_layers):
             eps_layers = eps_layers.unsqueeze(-1).broadcast_to(n_part, n_layers, n_k0)
         elif eps_layers.shape == (n_layers, n_k0):
@@ -732,6 +759,7 @@ def mie_coefficients(
         eps_s=eps_s,
         r_layers=r_layers,
         eps_layers=eps_layers,
+        n_k0=torch.atleast_1d(torch.as_tensor(k0).squeeze()).shape[0],
     )
     k0, r_layers, eps_layers, eps_env, n_layers_rel, n_env = _broadcast_mie_layers(
         k0=k0,
@@ -767,7 +795,7 @@ def mie_coefficients(
     if n_max is None:
         # automatically determine truncation
         if use_pena:
-            n_max = helper.get_truncution_criteroin_pena2009(
+            n_max = helper.get_truncation_criterion_pena2009(
                 k0=k0,
                 r_layers=r_layers,
                 eps_layers=eps_layers,
@@ -778,7 +806,7 @@ def mie_coefficients(
                 r_layers.shape[0], k0.shape[1]
             )
             ka = r_outer * k0 * torch.sqrt(eps_env)
-            n_max = helper.get_truncution_criteroin_wiscombe(ka)
+            n_max = helper.get_truncation_criterion_wiscombe(ka)
         n_max = n_max + int(_n_max_extra)
     n_max = torch.as_tensor(n_max, device=k0.device)
     n = torch.arange(1, n_max + 1, device=k0.device)
@@ -993,6 +1021,13 @@ def angular_scattering(
     a_n = miecoeff["a_n"]
     b_n = miecoeff["b_n"]
 
+    # python/numpy angles follow the solver precision, tensors keep their dtype
+    if isinstance(theta, torch.Tensor):
+        theta = theta.to(a_n.device)
+        if not torch.is_floating_point(theta):
+            theta = theta.to(a_n.real.dtype)
+    else:
+        theta = torch.as_tensor(theta, dtype=a_n.real.dtype, device=a_n.device)
     mu = torch.cos(theta)
     pi_n, tau_n = special.pi_tau(n_max, mu)  # shape: N_teta, n_Mie_order
     pi_n = pi_n[1:]  # Mie orders 1 - n (no zero order)
@@ -1019,7 +1054,12 @@ def angular_scattering(
     i_par = s2.abs() ** 2
 
     i_unpol = (i_par + i_per) / 2
-    pol_degree = (i_per - i_par) / (i_per + i_par)
+    # degree of polarization, zero where there is no scattered intensity
+    i_tot = i_per + i_par
+    i_tot_safe = torch.where(i_tot > 0, i_tot, torch.ones_like(i_tot))
+    pol_degree = torch.where(
+        i_tot > 0, (i_per - i_par) / i_tot_safe, torch.zeros_like(i_tot)
+    )
 
     return dict(
         wavelength=2 * torch.pi / k0.squeeze(),
