@@ -20,6 +20,12 @@ from pymiediff import special
 from pymiediff import helper
 
 
+#: Extra orders added to the automatic truncation for near fields. The
+#: Wiscombe-type criterion converges far-field quantities; near fields close to
+#: interfaces converge more slowly (rel. error ~1e-5 without this margin).
+NEARFIELD_EXTRA_ORDERS = 15
+
+
 # - Mie coefficients, private API
 def _miecoef(
     x,
@@ -652,6 +658,7 @@ def mie_coefficients(
     precision="double",
     which_jn="recurrence",
     n_max=None,
+    _n_max_extra=0,
 ):
     """Compute Mie coefficients for spherical particles.
 
@@ -668,11 +675,16 @@ def mie_coefficients(
     return_internal : bool, default=False
         Return internal coefficients where supported.
     backend : {"pena", "torch", "scipy"}, default="pena"
-        Numerical backend.
+        Numerical backend. ``"pena"`` and ``"torch"`` both use the pure-torch
+        log-derivative (Peña/Yang) recurrences; ``"torch"`` falls back to
+        torch-native spherical Bessel functions only for
+        ``return_internal=True`` (homogeneous/core-shell only). ``"scipy"``
+        uses scipy Bessel functions (reference, CPU, first derivatives only).
     precision : {"single", "double"}, default="double"
         Precision for torch-based recurrences.
     which_jn : {"recurrence", "ratios"}, default="recurrence"
-        Torch-only spherical ``j_n`` implementation.
+        Torch spherical ``j_n`` implementation, used only by
+        ``backend="torch"`` with ``return_internal=True``.
     n_max : int, optional
         Truncation order. Auto-estimated when omitted.
 
@@ -719,10 +731,15 @@ def mie_coefficients(
     n_c = eps_c**0.5
     n_s = eps_s**0.5
 
+    # `torch` external coefficients use the log-derivative (Peña/Yang)
+    # formulation, which is pure torch too. The legacy torch Bessel path is
+    # kept only for internal coefficients, which only it provides.
+    use_pena = backend_l == "pena" or (backend_l == "torch" and not return_internal)
+
     # - Mie truncation order
     if n_max is None:
         # automatically determine truncation
-        if backend_l == "pena":
+        if use_pena:
             n_max = helper.get_truncution_criteroin_pena2009(
                 k0=k0,
                 r_layers=r_layers,
@@ -735,12 +752,13 @@ def mie_coefficients(
             )
             ka = r_outer * k0 * torch.sqrt(eps_env)
             n_max = helper.get_truncution_criteroin_wiscombe(ka)
+        n_max = n_max + int(_n_max_extra)
     n_max = torch.as_tensor(n_max, device=k0.device)
     n = torch.arange(1, n_max + 1, device=k0.device)
 
     # - eval Mie coefficients
     k = k0 * n_env
-    if backend_l == "pena":
+    if use_pena:
         mie_coef_result = _miecoef_pena(
             k=k,
             r_layers=r_layers,
@@ -1019,13 +1037,17 @@ def nearfields(
     E_0 : complex or float, default=1
         Incident field amplitude.
     backend : {"pena", "torch", "scipy"}, default="pena"
-        Coefficient backend.
+        Coefficient backend. ``"pena"`` and ``"torch"`` use the same
+        pure-torch multilayer solver; ``"scipy"`` uses the legacy
+        core-shell field expansion.
     precision : {"single", "double"}, default="double"
         Precision for torch-based routines.
     which_jn : {"recurrence", "ratios"}, default="recurrence"
         Torch-only spherical ``j_n`` implementation.
     n_max : int, optional
-        Truncation order. Auto-estimated when omitted.
+        Truncation order. Auto-estimated when omitted: the far-field
+        criterion plus ``NEARFIELD_EXTRA_ORDERS`` (15) orders, since near
+        fields close to interfaces converge more slowly.
 
     Returns
     -------
@@ -1038,7 +1060,7 @@ def nearfields(
 
     backend_l = backend.lower()
 
-    if backend_l == "pena":
+    if backend_l in ("pena", "torch"):
         # evaluate scattering coefficients and multilayer metadata
         miecoeff = mie_coefficients(
             k0=k0,
@@ -1054,6 +1076,7 @@ def nearfields(
             which_jn=which_jn,
             n_max=n_max,
             return_internal=False,
+            _n_max_extra=NEARFIELD_EXTRA_ORDERS,
         )
 
         n = miecoeff["n"]
@@ -1182,7 +1205,7 @@ def nearfields(
         phi_sh = phi.unsqueeze(0).unsqueeze(0).unsqueeze(0).unsqueeze(-1)
 
         n = n.view((-1,) + (r_sh.ndim - 1) * (1,))
-        En = 1j**n * E_0 * (2 * n + 1) / (n * (n + 1))
+        En = helper.i_pow(n, dtype=dtype_c) * E_0 * (2 * n + 1) / (n * (n + 1))
 
         # evaluate VSH per region medium (0..L-1 layers, L outside env)
         n_layers_abs = torch.sqrt(eps_layers)
@@ -1192,38 +1215,25 @@ def nearfields(
         ]
         n_medium_reg.append(n_env)
 
-        M1_o, M1_e, N1_o, N1_e = [], [], [], []
-        M3_o, M3_e, N3_o, N3_e = [], [], [], []
-        for n_med in n_medium_reg:
-            _M1o, _M1e, _N1o, _N1e = vsh_pena(
-                n_max, k0, n_med, r_sh, theta_sh, phi_sh, kind=1, precision=precision
-            )
-            _M3o, _M3e, _N3o, _N3e = vsh_pena(
-                n_max, k0, n_med, r_sh, theta_sh, phi_sh, kind=3, precision=precision
-            )
-            M1_o.append(_M1o)
-            M1_e.append(_M1e)
-            N1_o.append(_N1o)
-            N1_e.append(_N1e)
-            M3_o.append(_M3o)
-            M3_e.append(_M3e)
-            N3_o.append(_N3o)
-            N3_e.append(_N3e)
-
-        # region masks
+        # region masks, shape (1, Np, 1, Npos, 1)
         r_pos = r.view(1, 1, n_pos)
+        r_l_det = r_layers.detach()
         masks = []
+        r_ref = []  # a radius inside each region, per particle
         for li in range(L):
-            r_hi = r_layers[:, li].view(n_p, 1, 1)
+            r_hi = r_l_det[:, li].view(n_p, 1, 1)
             if li == 0:
                 m = r_pos <= r_hi
+                r_ref.append(0.5 * r_hi)
             else:
-                r_lo = r_layers[:, li - 1].view(n_p, 1, 1)
+                r_lo = r_l_det[:, li - 1].view(n_p, 1, 1)
                 m = torch.logical_and(r_pos > r_lo, r_pos <= r_hi)
+                r_ref.append(0.5 * (r_lo + r_hi))
             masks.append(m)
-        m_out = r_pos > r_layers[:, -1].view(n_p, 1, 1)
-        masks.append(m_out)
-        masks = [torch.broadcast_to(m.unsqueeze(0).unsqueeze(-1), full_shape) for m in masks]
+        masks.append(r_pos > r_l_det[:, -1].view(n_p, 1, 1))
+        r_ref.append(1.5 * r_l_det[:, -1].view(n_p, 1, 1))
+        masks = [m.unsqueeze(0).unsqueeze(-1) for m in masks]
+        r_ref = [rr.unsqueeze(0).unsqueeze(-1) for rr in r_ref]
 
         Es = torch.zeros(full_shape, dtype=dtype_c, device=k0.device)
         Hs = torch.zeros_like(Es)
@@ -1235,27 +1245,39 @@ def nearfields(
             d_l = d_reg[:, :, :, li, ...]
             n_med = n_medium_reg[li]
 
+            # Evaluate the radial functions of this region only at positions
+            # inside it; replace all others by a radius inside the region.
+            # zeta_n is singular at the origin, and a NaN in an unused branch
+            # still poisons gradients, so masking the output is not enough.
+            r_reg = torch.where(masks[li], r_sh, r_ref[li].to(r_sh.dtype))
+
             if li == L:
-                # outside: scattered field only
-                E_l = En * (1j * a_l * N3_e[li] - b_l * M3_o[li])
-                H_l = n_med * En * (1j * b_l * N3_o[li] + a_l * M3_e[li])
+                # outside: scattered field only (regular part = incident)
+                M3o, M3e, N3o, N3e = vsh_pena(
+                    n_max, k0, n_med, r_reg, theta_sh, phi_sh, kind=3,
+                    precision=precision,
+                )
+                E_l = En * (1j * a_l * N3e - b_l * M3o)
+                H_l = n_med * En * (1j * b_l * N3o + a_l * M3e)
             else:
                 # inside layers: full field expansion (Ladutenko et al. 2017, Eq. 4)
-                E_l = En * (
-                    c_l * M1_o[li]
-                    - 1j * d_l * N1_e[li]
-                    + 1j * a_l * N3_e[li]
-                    - b_l * M3_o[li]
+                M1o, M1e, N1o, N1e = vsh_pena(
+                    n_max, k0, n_med, r_reg, theta_sh, phi_sh, kind=1,
+                    precision=precision,
                 )
-                H_l = -n_med * En * (
-                    d_l * M1_e[li]
-                    + 1j * c_l * N1_o[li]
-                    - 1j * b_l * N3_o[li]
-                    - a_l * M3_e[li]
-                )
+                E_l = En * (c_l * M1o - 1j * d_l * N1e)
+                H_l = -n_med * En * (d_l * M1e + 1j * c_l * N1o)
+                if li > 0:
+                    # the core has a_0 = b_0 = 0: no singular kind-3 terms there
+                    M3o, M3e, N3o, N3e = vsh_pena(
+                        n_max, k0, n_med, r_reg, theta_sh, phi_sh, kind=3,
+                        precision=precision,
+                    )
+                    E_l = E_l + En * (1j * a_l * N3e - b_l * M3o)
+                    H_l = H_l - n_med * En * (-1j * b_l * N3o - a_l * M3e)
 
-            Es[masks[li]] = E_l[masks[li]]
-            Hs[masks[li]] = H_l[masks[li]]
+            Es = torch.where(masks[li], E_l, Es)
+            Hs = torch.where(masks[li], H_l, Hs)
 
         # convert to Cartesian and sum over Mie orders
         Es_xyz = transform_fields_spherical_to_cartesian(
@@ -1275,11 +1297,9 @@ def nearfields(
         Hi = torch.zeros_like(Hs_xyz)
         Hi[..., 1] = (E_0 * n_env * torch.exp(1j * k * r_sh * torch.cos(theta_sh)))[..., 0]
 
-        Etot = Es_xyz.clone()
-        Htot = Hs_xyz.clone()
-        idx_out = masks[-1][0, ...]
-        Etot[idx_out] += Ei[idx_out]
-        Htot[idx_out] += Hi[idx_out]
+        idx_out = masks[-1][0, ...]  # (Np, 1, Npos, 1)
+        Etot = Es_xyz + torch.where(idx_out, Ei, torch.zeros_like(Ei))
+        Htot = Hs_xyz + torch.where(idx_out, Hi, torch.zeros_like(Hi))
 
         return dict(
             E_i=Ei,
@@ -1410,7 +1430,7 @@ def nearfields(
     # Hs = k/(omega mu) sum_n En (i b_n N3o1n + a_n M3e1n)
     # the resulting fields are the spherical coordinate components
 
-    En = 1j**n * E_0 * (2 * n + 1) / (n * (n + 1))
+    En = helper.i_pow(n, dtype=a_n.dtype) * E_0 * (2 * n + 1) / (n * (n + 1))
     idx_1 = torch.broadcast_to(idx_1, full_shape)
     idx_2 = torch.broadcast_to(idx_2, full_shape)
     idx_3 = torch.broadcast_to(idx_3, full_shape)

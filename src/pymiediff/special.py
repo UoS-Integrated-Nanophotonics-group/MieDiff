@@ -10,6 +10,7 @@ The Peña/Yang log-derivative recurrences are also implemented for stable
 multilayer computations.
 """
 # %%
+import math
 import warnings
 from typing import Union
 
@@ -448,6 +449,19 @@ def _pena_nmax(n):
     return int(n)
 
 
+def _pena_turning_order(z):
+    """Lowest safe start order of the ``D1`` downward recurrence for ``z``.
+
+    Returns ``ceil(max|z| + 8 max|z|^(1/3))`` as Python ``int``.
+    """
+    z_abs = z.detach().abs()
+    z_abs = z_abs[torch.isfinite(z_abs)]  # non-finite inputs just propagate
+    if z_abs.numel() == 0:
+        return 0
+    z_abs_max = float(z_abs.max())
+    return int(math.ceil(z_abs_max + 8.0 * z_abs_max ** (1.0 / 3.0)))
+
+
 def pena_D1_n(
     n: Union[torch.Tensor, int],
     z: torch.Tensor,
@@ -464,7 +478,9 @@ def pena_D1_n(
     z : torch.Tensor
         Complex argument(s).
     n_add : int, default=15
-        Extra recurrence depth for stable seeding.
+        Extra recurrence depth for stable seeding. The recurrence starts at
+        ``max(n, |z| + 8 |z|^(1/3)) + n_add``, with ``|z|`` maximised over
+        all arguments.
     eps : float, default=1e-30
         Small denominator safeguard.
     precision : {"single", "double"}, default="double"
@@ -474,6 +490,16 @@ def pena_D1_n(
     -------
     torch.Tensor
         Log-derivative values for orders ``0..n``.
+
+    Notes
+    -----
+    The downward recurrence damps the error of its (zero) seed only for orders
+    ``n >~ |z|``. Seeding below ``|z|`` propagates the seed error into all
+    lower orders, so the start index must not depend on ``n`` alone (Peña &
+    Pal 2009, Wiscombe 1980). The seed error is damped only slowly across the
+    turning point ``n ~ |z|`` (width ``~|z|^(1/3)``), hence the extra
+    ``8 |z|^(1/3)`` term. It keeps the relative error near machine precision
+    up to ``|z| ~ 1000``.
     """
     n_max = _pena_nmax(n)
     if n_max < 0:
@@ -489,7 +515,7 @@ def pena_D1_n(
     # build entries without in-place tensor writes (autograd-safe)
     D_list = [None] * (n_max + 1)
 
-    n_start = n_max + int(n_add)
+    n_start = max(n_max, _pena_turning_order(_z)) + int(n_add)
     D_next = torch.zeros_like(_z, dtype=dtype_c)
     z_safe = torch.where(_z.abs() < eps, _z + eps, _z)
 
@@ -543,10 +569,38 @@ def pena_D3_n(
         dtype_c = torch.complex128
     _z = _z.to(dtype=dtype_c)
 
+    # Weakly absorbing arguments: zeta_n by stable upward recurrence. Peña's
+    # psi*zeta product recurrence below loses all digits at zeros of psi_n
+    # (e.g. real z = pi) and at small |z|. It is kept for strongly absorbing
+    # arguments, where the upward recurrence is unstable (~exp(2 Im z)).
+    weak = _z.detach().imag.abs() <= _ZETA_UPWARD_MAX_IMAG
+    if bool(weak.all()):
+        return _zeta_upward(n_max, _z, eps=eps)[1]
+
+    mixed = bool(weak.any())
+    if mixed:
+        # sanitise the unused branch of each element (finite values and grads)
+        _z_up = torch.where(weak, _z, torch.ones_like(_z))
+        D3_up = _zeta_upward(n_max, _z_up, eps=eps)[1]
+        _z = torch.where(weak, 2.0 + 2.0j * _ZETA_UPWARD_MAX_IMAG, _z)
+        D1 = None  # D1 must match the sanitised arguments
+
     if D1 is None:
         D1 = pena_D1_n(n_max, _z, precision=precision)
     D1 = D1.to(dtype=dtype_c)
+    D3_pena = _pena_D3_absorbing(n_max, _z, D1, eps)
+    if mixed:
+        return torch.where(weak, D3_up, D3_pena)
+    return D3_pena
 
+
+#: |Im z| up to which zeta_n / D3_n use the upward recurrence (error ~e^(2 Im z) eps)
+_ZETA_UPWARD_MAX_IMAG = 1.0
+
+
+def _pena_D3_absorbing(n_max, _z, D1, eps):
+    """Peña & Pal (2009) ``D3`` recurrence via the ``psi_n zeta_n`` product."""
+    dtype_c = _z.dtype
     # psi0(z) * zeta0(z) = 0.5 * (1 - exp(2 i z))
     psi_zeta_prev = 0.5 * (1.0 - torch.exp(2j * _z))
     D3_prev = 1j * torch.ones_like(_z, dtype=dtype_c)
@@ -679,21 +733,75 @@ def pena_psi_zeta_n(
         dtype_c = torch.complex128
     _z = _z.to(dtype=dtype_c)
 
-    psi_prev = torch.sin(_z)
-    zeta_prev = torch.sin(_z) - 1j * torch.cos(_z)
-    psi_list = [psi_prev]
+    psi = _pena_psi_n(n_max, _z, D1.to(dtype=dtype_c), eps=eps)
+    zeta = _pena_zeta_n(n_max, _z, D3.to(dtype=dtype_c), eps=eps)
+    return psi, zeta
+
+
+def _pena_zeta_n(n_max, z, D3, eps=1e-30):
+    """``zeta_n = zeta_{n-1} (n/z - D3_{n-1})`` from ``zeta_0 = sin z - i cos z``.
+
+    ``D3_{n-1} ~ -(n-1)/z`` for small ``z``, so this form does not cancel, and
+    ``zeta_n`` has no zeros for ``Im z >= 0``.
+    """
+    zeta_prev = -1j * torch.exp(1j * z)  # = sin z - i cos z, without cancellation
     zeta_list = [zeta_prev]
-
-    z_safe = torch.where(_z.abs() < eps, _z + eps, _z)
+    z_safe = torch.where(z.abs() < eps, z + eps, z)
     for nn in range(1, n_max + 1):
-        psi_curr = psi_prev * ((nn / z_safe) - D1[nn - 1, ...])
-        zeta_curr = zeta_prev * ((nn / z_safe) - D3[nn - 1, ...])
-        psi_list.append(psi_curr)
-        zeta_list.append(zeta_curr)
-        psi_prev = psi_curr
-        zeta_prev = zeta_curr
+        zeta_prev = zeta_prev * ((nn / z_safe) - D3[nn - 1, ...])
+        zeta_list.append(zeta_prev)
+    return torch.stack(zeta_list, dim=0)
 
-    return torch.stack(psi_list, dim=0), torch.stack(zeta_list, dim=0)
+
+def _pena_psi_n(n_max, z, D1, eps=1e-30):
+    """``psi_n(z)`` for orders ``0..n_max`` (Riccati-Bessel, first kind).
+
+    For orders ``n <= |z|`` the three-term upward recurrence
+    ``psi_n = (2n-1)/z psi_{n-1} - psi_{n-2}`` from the exact ``psi_0``,
+    ``psi_1`` is used (stable in the oscillatory regime and, unlike
+    ``psi_n = psi_{n-1} (n/z - D1_{n-1})``, not broken at zeros of
+    ``psi_{n-1}``, e.g. ``psi_1(pi)``). For ``n > |z|`` it continues with
+    ``psi_n = psi_{n-1} / (D1_n + n/z)``, which has neither cancellation nor
+    zero denominators there.
+    """
+    z_safe = torch.where(z.abs() < eps, z + eps, z)
+    z_abs = z.detach().abs()
+    one = torch.ones((), dtype=z.dtype, device=z.device)
+    sin_z = torch.sin(z)
+    psi_list = [sin_z]
+    for nn in range(1, n_max + 1):
+        below = z_abs < nn
+        if nn == 1:
+            up = sin_z / z_safe - torch.cos(z)  # cancels for |z| < 1: unused
+        else:
+            up = ((2 * nn - 1) / z_safe) * psi_list[-1] - psi_list[-2]
+        den = D1[nn, ...] + nn / z_safe
+        den = torch.where(below, den, one)  # keep unused branch finite (grads)
+        psi_list.append(torch.where(below, psi_list[-1] / den, up))
+    return torch.stack(psi_list, dim=0)
+
+
+def _zeta_upward(n_max, z, eps=1e-30):
+    """``zeta_n(z)`` and ``D3_n(z)`` for orders ``0..n_max`` by upward recurrence.
+
+    ``zeta_n = z h_n^(1)(z)`` grows with ``n`` above the turning point, so the
+    three-term upward recurrence is stable for real and weakly absorbing
+    arguments, and needs no ``D1`` (hence no recurrence depth ``~|z|``).
+    Rounding errors excite the regular solution by ``~exp(2 Im z)``, so use
+    it only for ``|Im z|`` of order 1 or below.
+    """
+    z_safe = torch.where(z.abs() < eps, z + eps, z)
+    zeta_m1 = torch.exp(1j * z)  # zeta_{-1} = cos z + i sin z
+    zeta_0 = -1j * zeta_m1  # zeta_0 = sin z - i cos z
+    zeta_list = [zeta_0]
+    D3_list = [zeta_m1 / zeta_0]  # D3_0 = zeta_{-1}/zeta_0 - 0/z = i
+    prev, curr = zeta_m1, zeta_0
+    for nn in range(1, n_max + 1):
+        nxt = ((2 * nn - 1) / z_safe) * curr - prev
+        zeta_list.append(nxt)
+        D3_list.append(curr / nxt - nn / z_safe)
+        prev, curr = curr, nxt
+    return torch.stack(zeta_list, dim=0), torch.stack(D3_list, dim=0)
 
 
 # --- torch-native spherical Bessel functions via recurrences
@@ -709,10 +817,9 @@ def sph_jn_torch_via_rec(
 ):
     """Torch-native ``j_n`` via downward recurrence. 
 
-    BEWARE: With this implementaion there is a singularity at z=pi, 
-    and the renormalization of the downward recurrence will fail.
-    The logarithmic derivatives implmentations, do not pose this risk.
-    
+    The unnormalised downward recurrence is scaled to the exact ``j_0`` or
+    ``j_1``, whichever is larger, so zeros of ``j_0`` (``z = k pi``) are safe.
+
     Parameters
     ----------
     n : int or torch.Tensor
@@ -720,11 +827,11 @@ def sph_jn_torch_via_rec(
     z : torch.Tensor
         Complex argument(s).
     n_add : {"auto"} or int, default="auto"
-        Extra starting depth for downward sweep.
-    n_add_min : int, default=10
-        Minimum automatic extra depth.
-    n_add_max : int, default=35
-        Maximum automatic extra depth.
+        Extra starting depth beyond ``max(n, |z| + 8 |z|^(1/3))``
+        (``"auto"``: 15).
+    n_add_min, n_add_max : int
+        Unused, kept for backwards compatibility (the depth is no longer
+        capped: a cap gives wrong results for large ``|z|``).
     eps : float, default=1e-10
         Small-argument safeguard.
     precision : {"single", "double"}, default="double"
@@ -752,11 +859,13 @@ def sph_jn_torch_via_rec(
     # add epsilon to small values for numerical stability
     _z = torch.where(_z.abs() < eps, eps * torch.ones_like(_z), _z)
 
-    # some empirical automatic starting order guess
-    if n_add.lower() == "auto":
-        n_add = max(n_add_min, int(1.5 * torch.abs(z).detach().cpu().max()))
-        if n_add > n_add_max:
-            n_add = n_add_max
+    # starting order: beyond the turning point |z| (no cap, see pena_D1_n)
+    if isinstance(n_add, str):
+        if n_add.lower() != "auto":
+            raise ValueError("`n_add` must be 'auto' or an int.")
+        n_add = 15
+    n_hi = max(n_max, 1)  # j_1 is needed for the normalisation
+    n_start = max(n_hi, _pena_turning_order(_z)) + int(n_add)
 
     # allocate tensors
     jns = []  # use python list for Bessel orders to avoid in-place modif.
@@ -765,22 +874,31 @@ def sph_jn_torch_via_rec(
     j_np1 = torch.ones_like(_z, dtype=dtype_c) * 1e-25
     j_nm1 = torch.zeros_like(_z, dtype=dtype_c)
 
-    for _n in range(n_max + n_add, 0, -1):
+    for _n in range(n_start, 0, -1):
         j_nm1 = ((2.0 * _n + 1.0) / _z) * j_n - j_np1
         j_np1 = j_n
         j_n = j_nm1
-        if _n <= n_max + 1:
+        if _n <= n_hi + 1:
             jns.append(j_n[-1, ...])
 
     # inverse order and convert to tensor
     jns = torch.stack(jns[::-1], dim=0)  # first dim: order n
 
-    # normalize
-    j0_exact = torch.sin(_z[-1, ...]) / _z[-1, ...]
-    scale = j0_exact / jns[0, ...]
+    # normalize on the larger of j_0, j_1 (they never vanish together;
+    # j_0 alone fails at its zeros z = k*pi)
+    zz = _z[-1, ...]
+    j0_exact = torch.sin(zz) / zz
+    j1_exact = torch.sin(zz) / zz**2 - torch.cos(zz) / zz
+    use_j1 = j1_exact.detach().abs() > j0_exact.detach().abs()
+    one = torch.ones((), dtype=dtype_c, device=_z.device)
+    scale = torch.where(
+        use_j1,
+        j1_exact / torch.where(use_j1, jns[1, ...], one),
+        j0_exact / torch.where(use_j1, one, jns[0, ...]),
+    )
     jns = jns * scale.unsqueeze(0)  # scale: expand order dim.
 
-    return jns
+    return jns[: n_max + 1]
 
 
 def sph_jn_torch(
@@ -801,9 +919,11 @@ def sph_jn_torch(
     z : torch.Tensor
         Complex argument(s).
     n_add : {"auto"} or int, default="auto"
-        Extra continued-fraction depth.
+        Extra continued-fraction depth. ``"auto"`` starts at
+        ``max(n, |z| + 8 |z|^(1/3)) + 20``.
     max_n_add : int, default=50
-        Upper bound for automatic extra depth.
+        Unused, kept for backwards compatibility (the automatic depth is no
+        longer capped: a cap gives wrong results for large ``|z|``).
     small_z : float, default=1e-8
         Threshold using small-argument series.
     precision : {"single", "double"}, default="double"
@@ -844,17 +964,17 @@ def sph_jn_torch(
         z_small = z_flat[idx_small]  # shape (S_small,)
 
         # double-factorial: log((2n+1)!!) = lgamma(2n+2) - n*log(2) - lgamma(n+1)
-        n_arr = _n.to(dtype_f)
+        n_arr = torch.arange(n_max + 1, dtype=dtype_f, device=z_flat.device)
         log_dd = (
             torch.lgamma(2.0 * n_arr + 2.0)
-            - n_arr * torch.log(torch.tensor(2.0))
+            - n_arr * math.log(2.0)
             - torch.lgamma(n_arr + 1.0)
         )
-        dd = torch.exp(log_dd).to(dtype_f)
+        dd = torch.exp(log_dd)
 
-        # leading-term series (very small z)
-        zpow = z_small.unsqueeze(0) ** _n.to(dtype_c)  # shape (n_max+1, S_small)
-        jn_small = zpow / dd.to(dtype_c).unsqueeze(0)
+        # leading-term series (very small z), shape (n_max+1, S_small)
+        zpow = z_small.unsqueeze(0) ** n_arr.to(dtype_c).unsqueeze(1)
+        jn_small = zpow / dd.to(dtype_c).unsqueeze(1)
 
         # for n==0, j0 = 1 (z^0 / 1 ), correct; for exact z==0, higher orders are zero
         jns_flat[:, idx_small] = jn_small
@@ -865,15 +985,12 @@ def sph_jn_torch(
         z_big = z_flat[idx_big]  # shape (Q,)
         n_z_big = z_big.shape[0]
 
-        # - choose truncation depth (N = n_max + n_extra)
-        if n_add == "auto":
-            # use a conservative auto rule: more depth for bigger |z|
-            zabs_max = float(torch.max(torch.abs(z_big)).item())
-            n_extra_auto = max(20, int(zabs_max * 2.0) + 10)
-            n_extra_use = min(n_extra_auto, max_n_add)
+        # - choose truncation depth: the continued fraction converges only
+        #   beyond the turning point |z| (no cap, see pena_D1_n)
+        if isinstance(n_add, str) and n_add == "auto":
+            N = max(n_max, _pena_turning_order(z_big)) + 20
         else:
-            n_extra_use = int(n_add)
-        N = n_max + n_extra_use
+            N = n_max + int(n_add)
 
         # - allocate tensors
         r_storage = torch.zeros((n_max, n_z_big), dtype=dtype_c, device=z.device)
@@ -895,18 +1012,26 @@ def sph_jn_torch(
                 r_storage[k - 1, :] = r_k
             r_next = r_k
 
-        # - reconstruct j_n from j0 and cumulative product of ratios
+        # - reconstruct j_n from exact j_0 or j_1 and the ratios r_k = j_k/j_{k-1}.
+        #   Anchor on the larger of |j_0|, |j_1| (never both zero): anchoring
+        #   on j_0 alone loses all digits at its zeros z = k*pi.
         j0_big = torch.where(
             z_big == 0.0, torch.ones_like(z_big), torch.sin(z_big) / z_big
         )  # compute j0 safely
 
-        # cumulative product of r_k across orders: shape (Q, n_max)
-        r_cum = torch.cumprod(r_storage, dim=0)  # r_1, r_1*r_2, ...
-
         # fill spherical bessel output
         jns_big[0, :] = j0_big
         if n_max >= 1:
-            jns_big[1:, :] = j0_big.unsqueeze(0) * r_cum
+            j1_big = torch.sin(z_big) / z_big**2 - torch.cos(z_big) / z_big
+            use_j1 = j1_big.abs() > j0_big.abs()
+            # anchor j_0: j_n = j_0 * r_1 * ... * r_n
+            from_j0 = j0_big.unsqueeze(0) * torch.cumprod(r_storage, dim=0)
+            # anchor j_1: j_n = j_1 * r_2 * ... * r_n
+            r_from2 = torch.cat(
+                (torch.ones_like(r_storage[:1]), r_storage[1:]), dim=0
+            )
+            from_j1 = j1_big.unsqueeze(0) * torch.cumprod(r_from2, dim=0)
+            jns_big[1:, :] = torch.where(use_j1.unsqueeze(0), from_j1, from_j0)
         jns_flat[:, idx_big] = jns_big
 
     # reshape jns_flat into original z shape plus orders axis
@@ -1487,23 +1612,29 @@ def vsh_pena(
     sin_t = torch.sin(theta)
     cos_p = torch.cos(phi)
     sin_p = torch.sin(phi)
-    rho = k0 * n_medium * r + epsilon
+    rho = k0 * n_medium * r
+    # guard only the origin (psi_n / rho is 0/0 there); adding epsilon to all
+    # positions shifted every field phase by ~epsilon
+    rho = torch.where(rho.abs() < epsilon, rho + epsilon, rho)
 
     # angular functions
     pi_n, tau_n = pi_tau(n_max, cos_t[0])
     pi_n = pi_n[1:]
     tau_n = tau_n[1:]
 
-    # radial Riccati-Bessel functions and log-derivatives
-    D1 = pena_D1_n(n_max, rho[0], precision=precision)
-    D3 = pena_D3_n(n_max, rho[0], D1=D1, precision=precision)
-    psi_n, zeta_n = pena_psi_zeta_n(n_max, rho[0], D1=D1, D3=D3, precision=precision)
-
+    # radial Riccati-Bessel functions and log-derivatives. Only the requested
+    # kind is evaluated: the other one is singular (zeta at the origin) or
+    # needs a deep recurrence (psi far from the particle).
+    dtype_c = torch.complex64 if precision.lower() == "single" else torch.complex128
+    rho0 = rho[0].to(dtype=dtype_c)
     if kind == 1:
-        rho_zn = psi_n[1:]
+        D1 = pena_D1_n(n_max, rho0, precision=precision)
+        rho_zn = _pena_psi_n(n_max, rho0, D1)[1:]
         D_kind = D1[1:]
     elif kind == 3:
-        rho_zn = zeta_n[1:]
+        # weakly absorbing media (e.g. the host): upward recurrence, no D1
+        D3 = pena_D3_n(n_max, rho0, precision=precision)
+        rho_zn = _pena_zeta_n(n_max, rho0, D3)[1:]
         D_kind = D3[1:]
     else:
         raise ValueError("`kind` parameter must be either 1 or 3 for `vsh_pena`.")

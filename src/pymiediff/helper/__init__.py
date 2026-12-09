@@ -33,6 +33,7 @@ Frequently used symbols
 """
 from .helper import detach_tensor
 from .helper import plane_wave_expansion
+from .helper import i_pow
 from .helper import transform_fields_spherical_to_cartesian
 from .helper import transform_spherical_to_xyz
 from .helper import transform_xyz_to_spherical
