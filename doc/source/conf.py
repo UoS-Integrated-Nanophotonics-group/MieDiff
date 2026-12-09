@@ -11,8 +11,13 @@ import os
 # lower tqdm update rate to reduce progress bar "spam"
 os.environ["TQDM_MININTERVAL"] = "30"
 
+import sys
 import warnings
 import pymiediff
+
+# _agent_setup.py (next to this file): the agent setup page
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _agent_setup
 
 project = "pymiediff-doc"
 copyright = "2025, P. R. Wiecha"
@@ -38,7 +43,7 @@ extensions = [
 ]
 
 
-exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
+exclude_patterns = ["_build", "Thumbs.db", ".DS_Store", "_agent_setup_template.md"]
 
 
 source_suffix = {
@@ -95,3 +100,65 @@ warnings.filterwarnings(
     message="Matplotlib is currently using agg, which is a"
     " non-GUI backend, so cannot show the figure.",
 )
+
+
+# -- pages for AI coding agents ------------------------------------------------
+# agent-setup.md (install instructions an agent follows) and llms.txt (the guide
+# overview with links) are written to the root of the HTML output.
+
+
+def _write_llms_txt(app, exception):
+    """llms.txt at the root of the HTML output: the guide overview and its topics
+
+    Agents that fetch the documentation site find the same guide as
+    ``python -m pymiediff.guide``; the links point to the HTML pages.
+    """
+    if exception is not None or app.builder.format != "html":
+        return
+    from docutils.nodes import make_id  # the section ids of the HTML pages
+    from pymiediff import guide
+
+    pages = guide._pages()
+    lines = [
+        "# pymiediff {}".format(pymiediff.__version__),
+        "",
+        "> Differentiable Mie theory in PyTorch: cross sections, multipoles, angular "
+        "scattering and near fields of homogeneous, core-shell and multilayer spheres, "
+        "with automatic differentiation, vectorized, on CPU and GPU.",
+        "",
+        "The same guide ships with the package: `python -m pymiediff.guide` "
+        "(it matches the installed version).",
+        "",
+        "## Guide",
+        "",
+        "- [Agent setup](agent-setup.md): install pymiediff and its agent skill, step by step",
+        "- [Using pymiediff with AI agents](agents.html): offline guide, skill",
+    ]
+    for name, path in pages.items():
+        title = guide._title(path)
+        command = "python -m pymiediff.guide" + ("" if name == "index" else " " + name)
+        lines.append(
+            "- [{}](agent_guide.html#{}): `{}`".format(title, make_id(title), command)
+        )
+    lines += ["", "## Overview", "", pages["index"].read_text(encoding="utf-8")]
+    with open(os.path.join(app.outdir, "llms.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
+
+def _write_agent_setup(app, exception):
+    """agent-setup.md at the root of the HTML output"""
+    if exception is not None or app.builder.format != "html":
+        return
+    with open(os.path.join(app.outdir, "agent-setup.md"), "w", encoding="utf-8") as f:
+        f.write(_agent_setup.render(pymiediff.__version__))
+
+
+def _insert_agent_setup_url(app, docname, source):
+    """the pages name the setup page of the site"""
+    source[0] = source[0].replace("@AGENT_SETUP_URL@", _agent_setup.SETUP_URL)
+
+
+def setup(app):
+    app.connect("build-finished", _write_llms_txt)
+    app.connect("build-finished", _write_agent_setup)
+    app.connect("source-read", _insert_agent_setup_url)

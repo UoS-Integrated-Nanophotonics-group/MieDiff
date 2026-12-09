@@ -24,8 +24,6 @@ It is fully implemented in [PyTorch](https://pytorch.org/). The outstanding feat
 
 The source code is available on the [github repository](https://github.com/UoS-Integrated-Nanophotonics-group/MieDiff/). 
 
-If you use pyMieDiff for your projects, please cite our paper (to be added):
-
 ```{note}
    If you use pyMieDiff for your work, please cite our paper: ({download}`bibtex <_downloads/pymiediff.bib>`):
 
@@ -34,6 +32,19 @@ If you use pyMieDiff for your projects, please cite our paper (to be added):
    [APL Photonics 11, 046114 2026](https://doi.org/10.1063/5.0316814)  
    [download](./_downloads/046114_1_5.0316814.pdf)  
 ```
+
+````{tip}
+**Use pyMieDiff with an AI coding agent, even a local one.** Paste this sentence into
+your coding agent (Claude Code, Codex, pi, Opencode, ...):
+
+```text
+Read @AGENT_SETUP_URL@ and follow it to install pymiediff and its agent skill, then help me with Mie scattering calculations.
+```
+
+The agent installs pyMieDiff in a virtual environment, tests it and adds the
+pyMieDiff skill. pyMieDiff ships an offline guide written for agents
+(`python -m pymiediff.guide`). More: {doc}`agents`.
+````
 
 ## Installation
 
@@ -111,6 +122,8 @@ Note that GPU performance is heavily memory transfer bound, GPU starts to be of 
 
 auto_gallery/index
 api
+agents
+agent_guide
 changelog
 changelog_technical
 ```

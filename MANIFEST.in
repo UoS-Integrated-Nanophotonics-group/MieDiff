@@ -1,2 +1,5 @@
 include README.md
 include LICENSE.txt
+include changelog.md
+include changelog_technical.md
+recursive-include src/pymiediff/guide *.md

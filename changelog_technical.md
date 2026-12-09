@@ -6,6 +6,51 @@ Versions up to v0.12 are listed in `changelog.md` only.
 
 ## [v0.15] - unreleased
 
+### Added - documentation for AI coding agents
+
+Modelled on torchgdm's agent documentation, so that agents (also small local models)
+find and use pymiediff correctly without reading the source.
+
+ - new subpackage `pymiediff.guide`, the offline guide (Markdown pages in the package, so
+   always the installed version):
+   - `python -m pymiediff.guide`: overview (what pymiediff does and does not, the mental
+     model, a complete script that writes JSON and PNG, units and conventions, eight
+     traps: k0 vs. wavelength, refractive index vs. permittivity, cumulative radii,
+     squeezed shapes of `Particle` results, batching, near-field memory, gradients, no
+     own Mie code);
+   - topics `particles`, `observables`, `autodiff`, `accuracy`, `torchgdm`
+     (`python -m pymiediff.guide topics`);
+   - `python -m pymiediff.guide api <name>`: module index or full docstring from the
+     installed code (`pmd.` is short for `pymiediff.`, unknown names get suggestions);
+   - `--skill` / `--install-skill DIR`: the agent skill `SKILL.md` (front matter with
+     the trigger description, steps, traps, verification);
+   - the module is callable: `pmd.guide("autodiff")`.
+ - `python -m pymiediff`: version, torch and Python version, install path, CPU threads,
+   CUDA devices with free memory, torchgdm availability, where to start.
+ - `pymiediff._agent_hint`: at import, one line on stderr pointing to the guide, only if
+   an environment variable of a coding agent is set (`CLAUDECODE`, `CODEX_SANDBOX`,
+   `CURSOR_AGENT`, `GEMINI_CLI`, `PI_CODING_AGENT`, `AI_AGENT`), once per process tree
+   (marker variable `PYMIEDIFF_GUIDE_HINT_SHOWN`), not for `python -m pymiediff[.guide]`,
+   never with `PYMIEDIFF_QUIET=1`.
+ - documentation: new pages `agents` (setup sentence, guide, hint, skill, AGENTS.md
+   snippet) and `agent_guide` (the guide pages included from the package), a tip on the
+   start page. The build writes `agent-setup.md` (step-by-step install for an agent:
+   virtual environment, CPU torch without NVIDIA GPU, `pymiediff>=<version>` with a git
+   fallback while the docs are ahead of PyPI, smoke test with expected output, skill,
+   report) and `llms.txt` (guide overview with links) to the site root
+   (`doc/source/_agent_setup.py`, `_agent_setup_template.md`, hooks in `conf.py`).
+   README: section "Use with AI coding agents".
+ - packaging: the guide pages are package data (`pyproject.toml`, `MANIFEST.in`).
+ - new `tests/test_guide.py`: every topic is listed in the overview, size budgets
+   (overview and topics <= 10 000 characters, skill <= 5 000), every `pmd.` name in the
+   pages resolves, gallery names exist, every code block runs (in order, warnings as
+   errors; torchgdm blocks skip without torchgdm, slow blocks run with
+   `PYMIEDIFF_SLOW_TESTS=1`), command line, skill installation, entry points, and the
+   hint logic. Checked end to end: wheel installed in a clean Python 3.10 environment
+   (torch 2.14.1 CPU), setup page steps and smoke test output.
+ - `MatConstant` docstring: it takes the permittivity (it said "constant material index").
+ - API docs: `helper.tg` entry fixed (it pointed to a non-existent `pymiediff.tg`).
+
 ### Changed - performance (`pena` / `torch` backends)
 
  - The recurrences are Python loops over the orders with a few small tensor operations each,

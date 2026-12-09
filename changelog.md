@@ -5,6 +5,17 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
 
 ## [v0.15] - unreleased
 
+### Added
+
+ - offline guide for AI coding agents (and humans in a hurry), shipped with the package so it
+   matches the installed version: `python -m pymiediff.guide` (overview with a complete
+   script, units and the common traps), topic pages, and an API reference built from the
+   docstrings; `pmd.guide()` in Python. An agent skill file (`--install-skill`), a
+   `python -m pymiediff` summary (version, devices), and one line on stderr when a coding
+   agent imports pymiediff (`PYMIEDIFF_QUIET=1` turns it off).
+ - documentation: "Using pymiediff with AI agents" page, the guide pages, and a setup page
+   for agents (`agent-setup.md`, one sentence to paste into an agent) plus `llms.txt`.
+
 ### Changed
 
  - multilayer Mie coefficients and near fields are faster, most on GPU, and the run time

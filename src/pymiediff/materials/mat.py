@@ -173,9 +173,10 @@ class MaterialBase:
 
 
 class MatConstant(MaterialBase):
-    """constant material index
+    """constant permittivity (material without dispersion)
 
-    Material without dispersion
+    Takes the **permittivity** eps = n^2, not the refractive index:
+    ``MatConstant(1.45**2)`` for glass.
     """
 
     def __init__(self, eps=2.0 + 0.0j, device: torch.device = "cpu"):

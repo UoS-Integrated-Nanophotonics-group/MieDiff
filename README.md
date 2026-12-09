@@ -51,6 +51,26 @@ dQdWl = wl.grad
 ```
 
 
+## Use with AI coding agents
+
+pyMieDiff ships an offline guide written for coding agents (and humans in a hurry),
+which matches the installed version:
+
+```shell
+python -m pymiediff.guide              # overview: a complete script, units, common traps
+python -m pymiediff.guide topics       # topic pages
+python -m pymiediff.guide api pmd.multishell   # API reference from the docstrings
+```
+
+To set up an agent (Claude Code, Codex, pi, ...), paste this sentence into it:
+
+```text
+Read https://uos-integrated-nanophotonics-group.github.io/MieDiff/agent-setup.md and follow it to install pymiediff and its agent skill, then help me with Mie scattering calculations.
+```
+
+Details: [Using pymiediff with AI agents](https://uos-integrated-nanophotonics-group.github.io/MieDiff/agents.html).
+
+
 ## Installing / Requirements
 
 
@@ -58,7 +78,7 @@ dQdWl = wl.grad
 pip install pymiediff
 ```
 
-pymiediff is tested under linux and windows with python versions 3.10 to 3.13. It requires following python packages
+pymiediff is tested under linux and windows with python versions 3.10 to 3.15. It requires following python packages
 
 - **pytorch** (v2.0+)
 - **scipy** (v1.9+)

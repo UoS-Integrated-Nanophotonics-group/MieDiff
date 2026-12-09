@@ -85,13 +85,27 @@ numerical gradients.
    :toctree: generated/
 
    helper
-   tg
+   helper.tg
+
+
+Offline guide
+-------------
+
+New here, or a coding agent? Read the offline guide of the installed version:
+``python -m pymiediff.guide`` (or ``pmd.guide()``), its topics with
+``python -m pymiediff.guide topics``, the API with
+``python -m pymiediff.guide api pmd.Particle``.
+
+.. autosummary::
+   :toctree: generated/
+
+   guide
 
 """
 
 __name__ = "pymiediff"
 __version__ = "0.15"
-__date__ = "10/06/2026"  # MM/DD/YYY
+__date__ = "12/09/2026"  # MM/DD/YYY
 __license__ = "GPL3"
 __status__ = "alpha"
 
@@ -114,3 +128,10 @@ from . import multishell
 from . import coreshell
 from . import helper
 from . import materials
+from . import guide  # offline guide; the module is callable: pmd.guide(topic)
+
+# --- coding agents get one line on stderr pointing to the offline guide
+from ._agent_hint import maybe_show as _maybe_show_agent_hint
+
+_maybe_show_agent_hint(__version__)
+del _maybe_show_agent_hint

@@ -66,3 +66,5 @@ exclude = ["pymiediff.egg-info"]
 
 [tool.setuptools.package-data]
 "pymiediff.materials.data" = ["*.yml"]
+# the offline guide pages and the agent skill (`python -m pymiediff.guide`)
+"pymiediff.guide" = ["*.md"]
