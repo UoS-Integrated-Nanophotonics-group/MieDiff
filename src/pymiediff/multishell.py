@@ -382,31 +382,34 @@ def _miecoef_pena(
         H_b = (Gt2 * D1_curr - Q * Gt1 * D3_curr) / den_b
 
     # final scattering coefficients with outer size parameter x_L
+    #   a_n = (T^a_n psi_n - psi_{n-1}) / (T^a_n zeta_n - zeta_{n-1}),
+    #   T^a_n = H^a_n / m_L + n / x_L   (b_n: T^b_n = m_L H^b_n + n / x_L)
+    # Numerator and denominator are divided by zeta_n, which overflows for
+    # n >> x_L (tiny particles batched with large ones). With
+    # R_n = psi_n / zeta_n and rho_n = zeta_{n-1} / zeta_n (both bounded):
+    #   a_n = (T^a_n R_n - R_{n-1} rho_n) / (T^a_n - rho_n)
+    # This form does not need D1(x_L) either (poles at zeros of psi_n).
     xL = x_layers[:, -1, :]
     mL = m_layers[:, -1, :]
     D1_xL = special.pena_D1_n(n_max, xL, precision=precision)
-    D3_xL = special.pena_D3_n(n_max, xL, D1=D1_xL, precision=precision)
-    psi_xL, zeta_xL = special.pena_psi_zeta_n(
-        n_max, xL, D1=D1_xL, D3=D3_xL, precision=precision
-    )
+    rho_xL = special.pena_zeta_ratio_n(n_max, xL, D1=D1_xL, precision=precision)
+    R_xL = special._pena_psi_zeta_ratio(n_max, xL, D1_xL, rho_xL)
 
     n_arr = torch.arange(n_max + 1, device=k.device, dtype=k.real.dtype).to(dtype_c)
     n_arr = n_arr.view(-1, 1, 1)
     xL_safe = torch.where(xL.abs() < eps.abs(), xL + eps, xL)
+    n_over_x = (n_arr / xL_safe.unsqueeze(0))[1:, ...]
+    R_n, R_nm1, rho_n = R_xL[1:, ...], R_xL[:-1, ...], rho_xL[1:, ...]
 
-    term_a = H_a / mL.unsqueeze(0) + (n_arr / xL_safe.unsqueeze(0))
-    den_a = term_a[1:, ...] * zeta_xL[1:, ...] - zeta_xL[:-1, ...]
+    term_a = H_a[1:, ...] / mL.unsqueeze(0) + n_over_x
+    den_a = term_a - rho_n
     den_a = torch.where(den_a.abs() < eps.abs(), den_a + eps, den_a)
-    a_n = (
-        term_a[1:, ...] * psi_xL[1:, ...] - psi_xL[:-1, ...]
-    ) / den_a
+    a_n = (term_a * R_n - R_nm1 * rho_n) / den_a
 
-    term_b = mL.unsqueeze(0) * H_b + (n_arr / xL_safe.unsqueeze(0))
-    den_b = term_b[1:, ...] * zeta_xL[1:, ...] - zeta_xL[:-1, ...]
+    term_b = mL.unsqueeze(0) * H_b[1:, ...] + n_over_x
+    den_b = term_b - rho_n
     den_b = torch.where(den_b.abs() < eps.abs(), den_b + eps, den_b)
-    b_n = (
-        term_b[1:, ...] * psi_xL[1:, ...] - psi_xL[:-1, ...]
-    ) / den_b
+    b_n = (term_b * R_n - R_nm1 * rho_n) / den_b
 
     return dict(
         a_n=a_n,
@@ -556,6 +559,25 @@ def _as_layer_inputs(r_c, r_s, eps_c, eps_s, r_layers=None, eps_layers=None):
     return r_layers, eps_layers
 
 
+def _common_device(*args):
+    """Return the device of the first tensor in ``args`` (CPU if none).
+
+    Parameters
+    ----------
+    *args : tensor-like
+        Candidate inputs, in order of priority.
+
+    Returns
+    -------
+    torch.device
+        Device that all inputs should be moved to.
+    """
+    for a in args:
+        if isinstance(a, torch.Tensor):
+            return a.device
+    return torch.device("cpu")
+
+
 def _broadcast_mie_layers(k0, r_layers, eps_layers, eps_env):
     """Broadcast multilayer configuration for vectorized Mie calculations.
 
@@ -575,14 +597,19 @@ def _broadcast_mie_layers(k0, r_layers, eps_layers, eps_env):
     tuple
         ``(k0, r_layers, eps_layers, eps_env, n_layers_rel, n_env)``.
     """
-    k0 = torch.as_tensor(k0).squeeze()
+    # all inputs follow the device of the first tensor input (preferring k0),
+    # so that python scalars such as the default ``eps_env=1.0`` do not end up
+    # on the CPU while the rest of the inputs live on a GPU.
+    device = _common_device(k0, r_layers, eps_layers, eps_env)
+
+    k0 = torch.as_tensor(k0, device=device).squeeze()
     k0 = torch.atleast_1d(k0)
     if k0.ndim != 1:
         raise ValueError("`k0` must be a 1D tensor-like object.")
     n_k0 = k0.shape[0]
     k0 = k0.unsqueeze(0)  # particle dim
 
-    r_layers = torch.as_tensor(r_layers)
+    r_layers = torch.as_tensor(r_layers, device=device)
     r_layers = torch.atleast_1d(r_layers)
     if r_layers.ndim == 1:
         r_layers = r_layers.unsqueeze(0)
@@ -594,7 +621,7 @@ def _broadcast_mie_layers(k0, r_layers, eps_layers, eps_env):
     if n_layers > 1 and not torch.all(r_layers[:, 1:] > r_layers[:, :-1]):
         raise ValueError("`r_layers` must be strictly increasing along layer axis.")
 
-    eps_layers = torch.as_tensor(eps_layers)
+    eps_layers = torch.as_tensor(eps_layers, device=device)
     eps_layers = torch.atleast_1d(eps_layers)
 
     # accepted eps_layers layouts:
@@ -624,7 +651,7 @@ def _broadcast_mie_layers(k0, r_layers, eps_layers, eps_env):
     else:
         raise ValueError("`eps_layers` must be 1D, 2D, or 3D.")
 
-    eps_env = torch.as_tensor(eps_env)
+    eps_env = torch.as_tensor(eps_env, device=device)
     eps_env = torch.atleast_1d(eps_env)
     if eps_env.ndim != 1:
         raise ValueError("`eps_env` must be scalar or 1D.")
@@ -1327,6 +1354,7 @@ def nearfields(
         which_jn=which_jn,
         n_max=n_max,
         return_internal=True,
+        _n_max_extra=NEARFIELD_EXTRA_ORDERS,
     )
 
     n = miecoeff["n"]
@@ -1385,6 +1413,10 @@ def nearfields(
     kc = kc.unsqueeze(0).unsqueeze(-1).unsqueeze(-1)
     ks = ks.unsqueeze(0).unsqueeze(-1).unsqueeze(-1)
     n_sourrounding = n_sourrounding.unsqueeze(0).unsqueeze(-1).unsqueeze(-1)
+    n_core = n_core.unsqueeze(0).unsqueeze(-1).unsqueeze(-1)
+    n_shell = n_shell.unsqueeze(0).unsqueeze(-1).unsqueeze(-1)
+    r_c = r_c.unsqueeze(0).unsqueeze(-1).unsqueeze(-1)
+    r_s = r_s.unsqueeze(0).unsqueeze(-1).unsqueeze(-1)
 
     # add position, vector dim
     a_n = a_n.unsqueeze(-1).unsqueeze(-1)
@@ -1458,7 +1490,7 @@ def nearfields(
             - (w_n * M2_e1n_s + 1j * v_n * N2_o1n_s)
         )
     )
-    Hs_3 = En*n_env * (1j * b_n * N3_o1n + a_n * M3_e1n)
+    Hs_3 = En * n_sourrounding * (1j * b_n * N3_o1n + a_n * M3_e1n)
 
     Hs = torch.zeros(full_shape, dtype=a_n.dtype, device=a_n.device)
     Hs[idx_1] = Hs_1[idx_1]
@@ -1487,10 +1519,10 @@ def nearfields(
     # E0 = En * (M1_o1n_c - 1j * N1_e1n_c)
     # H0 = En * (M1_e1n_c + 1j * N1_o1n_c)
     Ei = torch.zeros_like(Es_xyz)
-    Ei[..., 0] = (E_0 * torch.exp(1j * k * r * torch.cos(theta)))[..., 0]
+    Ei[..., 0] = (E_0 * torch.exp(1j * k * r * torch.cos(theta)))[0, ..., 0]
 
     Hi = torch.zeros_like(Es_xyz)
-    Hi[..., 1] = (E_0*n_env * torch.exp(1j * k * r * torch.cos(theta)))[..., 0]
+    Hi[..., 1] = (E_0 * n_sourrounding * torch.exp(1j * k * r * torch.cos(theta)))[0, ..., 0]
 
     # add incident field to outside positions
     Etot = Es_xyz.clone()

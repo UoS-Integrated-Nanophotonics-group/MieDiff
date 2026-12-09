@@ -455,7 +455,7 @@ class TestTorchGDMApiCompat(unittest.TestCase):
 
         self.assertIsInstance(report, dict)
         if report.get("native_autodiff"):
-            # torchgdm >= 0.64: autograd-safe, nothing may be patched
+            # torchgdm >= 0.62: autograd-safe, nothing may be patched
             for key in ("_get_full_Gdotalpha", "_zero_fill_nonpolarizable_fields", "solve"):
                 self.assertEqual(report[key], [])
             return

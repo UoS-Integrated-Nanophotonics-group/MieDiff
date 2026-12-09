@@ -197,3 +197,255 @@ def test_nearfields_far_from_particle_match_farfield_series():
         E_xyz = nf["E_s"][0, 0, i].numpy()
         E_th_pmd = E_xyz[0] * np.cos(th) - E_xyz[2] * np.sin(th)
         assert abs(E_th_pmd - E_th) / abs(E_th) < 1e-8
+
+
+# --- second batch: T6, T7, T8, P4 and the legacy (scipy) near fields --------
+
+
+def _mpmath_or_skip():
+    return pytest.importorskip("mpmath")
+
+
+@pytest.mark.parametrize(
+    "r_layers, eps_layers, precision",
+    [
+        ([[0.5], [600.0]], [[16 + 0.1j], [16 + 0.1j]], "single"),
+        ([[0.001], [3000.0]], [[16 + 0.1j], [16 + 0.1j]], "double"),
+        ([[0.3, 0.5], [300.0, 600.0]], [[16 + 0.1j, 2.0], [16 + 0.1j, 2.0]], "single"),
+        ([[0.001, 0.002], [1500.0, 3000.0]], [[16 + 0.1j, 2.0], [16 + 0.1j, 2.0]], "double"),
+    ],
+)
+def test_tiny_and_large_particle_batch_finite(r_layers, eps_layers, precision):
+    """T6: a shared n_max made zeta_n overflow for the tiny particle (inf/inf)."""
+    k0 = 2 * np.pi / torch.linspace(400, 800, 3, dtype=torch.float64)
+    r = torch.tensor(r_layers, dtype=torch.float64, requires_grad=True)
+    eps = torch.tensor(eps_layers, dtype=torch.complex128)
+    q = pmd.multishell.cross_sections(
+        k0, r_layers=r, eps_layers=eps, precision=precision
+    )["q_ext"]
+    q.sum().backward()
+    assert torch.isfinite(q).all()
+    assert torch.isfinite(r.grad).all()
+
+    # tiny particle in the batch equals the tiny particle alone
+    q_alone = pmd.multishell.cross_sections(
+        k0, r_layers=r.detach()[:1], eps_layers=eps[:1], precision=precision
+    )["q_ext"][0]
+    rtol = 1e-4 if precision == "single" else 1e-9
+    torch.testing.assert_close(q.detach()[0], q_alone, rtol=rtol, atol=0)
+
+
+def test_tiny_particle_batched_coefficients_vs_mpmath():
+    """T6: batched (n_max = 189) tiny-sphere a_n agree with a 60-digit reference."""
+    mp = _mpmath_or_skip()
+    mp.mp.dps = 50
+    r_tiny, wl, eps = 0.001, 500.0, 16.0 + 0.1j
+
+    def psi(n, z):
+        return z * mp.sqrt(mp.pi / (2 * z)) * mp.besselj(n + mp.mpf(1) / 2, z)
+
+    def xi(n, z):
+        h = mp.besselj(n + mp.mpf(1) / 2, z) + 1j * mp.bessely(n + mp.mpf(1) / 2, z)
+        return z * mp.sqrt(mp.pi / (2 * z)) * h
+
+    def a_ref(n):
+        x = 2 * mp.pi * mp.mpf(r_tiny) / mp.mpf(wl)
+        m = mp.sqrt(mp.mpc(eps))
+        dpsi = lambda f, z: mp.diff(lambda t: f(n, t), z)  # noqa: E731
+        num = m * psi(n, m * x) * dpsi(psi, x) - psi(n, x) * dpsi(psi, m * x)
+        den = m * psi(n, m * x) * dpsi(xi, x) - xi(n, x) * dpsi(psi, m * x)
+        return complex(num / den)
+
+    k0 = torch.tensor([2 * np.pi / wl], dtype=torch.float64)
+    mc = pmd.multishell.mie_coefficients(
+        k0,
+        r_layers=torch.tensor([[r_tiny], [3000.0]], dtype=torch.float64),
+        eps_layers=torch.tensor([[eps], [eps]], dtype=torch.complex128),
+    )
+    assert int(mc["n_max"]) > 100
+    for n in (1, 2, 3):
+        ref = a_ref(n)
+        val = complex(mc["a_n"][n - 1, 0, 0])
+        assert abs(val - ref) <= 1e-12 * abs(ref)
+
+
+def test_zeta_ratio_matches_scipy_and_has_no_overflow():
+    """T6: rho_n = zeta_{n-1}/zeta_n stays finite where zeta_n overflows."""
+    z = torch.tensor([1e-4, 0.5, np.pi, 7.3, 25.0], dtype=torch.complex128)
+    n_max = 60
+    rho = special.pena_zeta_ratio_n(n_max, z)
+    assert torch.isfinite(rho).all()
+    for i, zi in enumerate(z.real.tolist()):
+        if zi < 0.1:  # scipy's zeta overflows here; check asymptotics instead
+            n = torch.arange(1, n_max + 1, dtype=torch.float64)
+            torch.testing.assert_close(rho[1:, i].real, zi / (2 * n - 1), rtol=1e-6, atol=0)
+            continue
+        _, zeta = _riccati_ref(n_max, zi)
+        ref = np.concatenate([[1j], zeta[:-1] / zeta[1:]])
+        ok = np.isfinite(ref)
+        torch.testing.assert_close(
+            rho[ok, i], torch.as_tensor(ref[ok]), rtol=1e-12, atol=1e-300
+        )
+
+
+def test_scipy_backend_nearfields_match_pena():
+    """Legacy (scipy) near-field branch had broken broadcasting (always crashed)."""
+    k0 = 2 * np.pi / torch.linspace(400, 800, 4, dtype=torch.float64)
+    eps_env = torch.linspace(1.0, 1.8, 4, dtype=torch.float64)
+    r = torch.tensor([[60.0, 100.0], [30.0, 90.0]], dtype=torch.float64)
+    eps = torch.tensor([4.0 + 0.1j, 2.0 + 0j], dtype=torch.complex128)
+    pos = torch.tensor(
+        [[10, 0, 20.0], [0, 30, 80.0], [50, 0, 300], [0, 0, 1000.0], [20, -40, -70], [5, 5, 5.0]],
+        dtype=torch.float64,
+    )
+    kw = dict(r_layers=r, eps_layers=eps, eps_env=eps_env)
+    nf_s = pmd.multishell.nearfields(k0, pos, backend="scipy", **kw)
+    nf_p = pmd.multishell.nearfields(k0, pos, backend="pena", **kw)
+    for key in ("E_i", "H_i", "E_s", "H_s", "E_t", "H_t"):
+        scale = nf_p[key].abs().max()
+        torch.testing.assert_close(nf_s[key], nf_p[key], rtol=0, atol=1e-7 * scale)
+
+
+# --- T7: device handling
+
+
+def test_detach_tensor_handles_tuples():
+    t = (torch.ones(2), torch.zeros(1, requires_grad=True))
+    out = pmd.helper.detach_tensor(t)
+    assert all(isinstance(o, np.ndarray) for o in out)
+
+
+cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+
+
+@cuda
+@pytest.mark.parametrize("backend", ["pena", "torch", "scipy"])
+def test_cuda_functional_api_default_eps_env(backend):
+    """T7: the default eps_env=1.0 (python float) must follow the inputs' device."""
+    kw_cpu = dict(
+        k0=2 * np.pi / torch.linspace(400, 800, 5, dtype=torch.float64),
+        r_layers=torch.tensor([60.0, 100.0], dtype=torch.float64),
+        eps_layers=torch.tensor([4.0 + 0.1j, 2.0 + 0j], dtype=torch.complex128),
+    )
+    kw_gpu = {k: v.cuda() for k, v in kw_cpu.items()}
+    cs_cpu = pmd.multishell.cross_sections(backend=backend, **kw_cpu)
+    cs_gpu = pmd.multishell.cross_sections(backend=backend, **kw_gpu)
+    assert cs_gpu["q_ext"].is_cuda
+    torch.testing.assert_close(cs_gpu["q_ext"].cpu(), cs_cpu["q_ext"])
+
+    theta = torch.linspace(0, 3.1, 7, dtype=torch.float64)
+    an = pmd.multishell.angular_scattering(theta=theta.cuda(), backend=backend, **kw_gpu)
+    assert an["i_unpol"].is_cuda
+
+    pos = torch.tensor([[0, 0, 0.0], [0, 0, 80.0], [0, 0, 300]], dtype=torch.float64)
+    nf_cpu = pmd.multishell.nearfields(r_probe=pos, backend=backend, **kw_cpu)
+    nf_gpu = pmd.multishell.nearfields(r_probe=pos.cuda(), backend=backend, **kw_gpu)
+    torch.testing.assert_close(nf_gpu["E_t"].cpu(), nf_cpu["E_t"])
+    q_np = pmd.helper.detach_tensor(cs_gpu["q_ext"])
+    assert isinstance(q_np, np.ndarray) and q_np.size == 5
+
+
+@cuda
+def test_cuda_particle_with_database_materials():
+    from pymiediff.materials import MatDatabase
+
+    p = pmd.Particle(
+        r_core=60.0,
+        r_shell=100.0,
+        mat_core=MatDatabase("Si"),
+        mat_shell=MatDatabase("SiO2"),
+        device="cuda",
+    )
+    cs = p.get_cross_sections(2 * np.pi / torch.linspace(500, 800, 4, device="cuda"))
+    assert cs["q_ext"].is_cuda and torch.isfinite(cs["q_ext"]).all()
+
+
+# --- T8 / P4: materials
+
+
+@pytest.mark.parametrize("name", ["Si", "SiO2", "Au", "TiO2"])
+def test_material_vectorized_double_precision(name):
+    from pymiediff.materials import MatDatabase
+
+    mat = MatDatabase(name)
+    wl = torch.linspace(500, 1000, 37, dtype=torch.float64)
+    eps = mat.get_epsilon(wl)
+    assert eps.dtype == torch.complex128 and eps.shape == wl.shape
+    # vectorized evaluation equals point-wise evaluation
+    eps_pt = torch.stack([mat.get_epsilon(float(w)) for w in wl])
+    torch.testing.assert_close(eps, eps_pt, rtol=0, atol=0)
+    assert mat.get_epsilon(633.0).shape == ()
+
+
+def test_material_repeated_wavelength_gradients():
+    """T8: memoised eps kept a stale autograd graph across calls."""
+    from pymiediff.materials import MatDatabase
+
+    mat = MatDatabase("Si")
+    grads = []
+    for _ in range(2):
+        wl = torch.tensor([600.0, 700.0], dtype=torch.float64, requires_grad=True)
+        mat.get_epsilon(wl).real.sum().backward()
+        grads.append(wl.grad.clone())
+    torch.testing.assert_close(grads[0], grads[1])
+    wl = torch.tensor(600.0, dtype=torch.float64, requires_grad=True)
+    assert torch.autograd.gradcheck(lambda w: MatDatabase("SiO2").get_epsilon(w).real, (wl,))
+
+
+def test_material_out_of_range_warns_once():
+    from pymiediff.materials import MatDatabase
+
+    mat = MatDatabase("Au")
+    with pytest.warns(UserWarning, match="outside the available range"):
+        mat.get_epsilon(torch.tensor([150.0, 600.0]))
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        mat.get_epsilon(3000.0)  # warned already for this instance
+        MatDatabase("Au").get_epsilon(600.0)  # inside the range
+
+
+def test_material_constant_dtype():
+    from pymiediff.materials import MatConstant
+
+    wl = torch.linspace(400, 800, 5)
+    assert MatConstant(2.0 + 0.1j).get_epsilon(wl).dtype == torch.complex128
+
+
+# --- torchgdm bridge: copies of GPM structures
+
+
+def test_gpm_structure_copy_matches_separate_structures():
+    """`StructGPM3D.copy(positions)` re-creates the class via the base signature."""
+    tg = pytest.importorskip("torchgdm")
+    wl = torch.tensor([600.0])
+
+    def particle():
+        return pmd.Particle(
+            mat_env=1.0, r_core=torch.tensor(60.0), mat_core=pmd.materials.MatConstant(3.5**2)
+        )
+
+    kw = dict(wavelengths=wl, r_gpm=6, verbose=False, progress_bar=False)
+    pos = torch.tensor([[-200.0, 0, 0], [200.0, 0, 0]])
+
+    def ecs(structures):
+        sim = tg.simulation.Simulation(
+            structures=structures,
+            environment=tg.env.freespace_3d.EnvHomogeneous3D(env_material=1.0),
+            illumination_fields=[tg.env.freespace_3d.PlaneWave(e0p=1.0, e0s=0.0, inc_angle=0.0)],
+            wavelengths=wl,
+        )
+        sim.run(verbose=False, progress_bar=False)
+        return sim.get_spectra_crosssections(progress_bar=False)["ecs"]
+
+    s = pmd.helper.tg.StructAutodiffMieGPM3D(particle(), **kw)
+    copies = s.copy(pos)
+    assert isinstance(copies, pmd.helper.tg.StructAutodiffMieGPM3D)
+    separate = [
+        pmd.helper.tg.StructAutodiffMieGPM3D(particle(), r0=p, **kw) for p in pos
+    ]
+    torch.testing.assert_close(ecs([copies]), ecs(separate), rtol=1e-4, atol=0)
+
+    with pytest.raises(TypeError, match="r_gpm"):
+        pmd.helper.tg.StructAutodiffMieGPM3D(particle(), wavelengths=wl)

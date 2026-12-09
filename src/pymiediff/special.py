@@ -76,8 +76,8 @@ def bessel2ndDer(n: torch.Tensor, z: torch.Tensor, bessel, **kwargs):
 class _AutoDiffJn(torch.autograd.Function):
     @staticmethod
     def forward(n, z):
-        n_np, z_np = n.detach().numpy(), z.detach().numpy()
-        result = torch.from_numpy(spherical_jn(n_np, z_np))
+        n_np, z_np = n.detach().cpu().numpy(), z.detach().cpu().numpy()
+        result = torch.from_numpy(spherical_jn(n_np, z_np)).to(z.device)
         return result
 
     @staticmethod
@@ -90,10 +90,10 @@ class _AutoDiffJn(torch.autograd.Function):
     @torch.autograd.function.once_differentiable  # todo: double diff support
     def backward(ctx, grad_result):
         n, z, result = ctx.saved_tensors
-        n_np, z_np = n.detach().numpy(), z.detach().numpy()
+        n_np, z_np = n.detach().cpu().numpy(), z.detach().cpu().numpy()
 
         # gradient of forward pass
-        dz = torch.from_numpy(spherical_jn(n_np, z_np, derivative=True))
+        dz = torch.from_numpy(spherical_jn(n_np, z_np, derivative=True)).to(z.device)
 
         # apply chain rule
         # torch convention: use conjugate!
@@ -132,8 +132,8 @@ def sph_jn(n: torch.Tensor, z: torch.Tensor, **kwargs):
 class _AutoDiffdJn(torch.autograd.Function):
     @staticmethod
     def forward(n, z):
-        n_np, z_np = n.detach().numpy(), z.detach().numpy()
-        result = torch.from_numpy(spherical_jn(n_np, z_np, derivative=True))
+        n_np, z_np = n.detach().cpu().numpy(), z.detach().cpu().numpy()
+        result = torch.from_numpy(spherical_jn(n_np, z_np, derivative=True)).to(z.device)
         return result
 
     @staticmethod
@@ -146,10 +146,10 @@ class _AutoDiffdJn(torch.autograd.Function):
     @torch.autograd.function.once_differentiable  # todo: double diff support
     def backward(ctx, grad_result):
         n, z, result = ctx.saved_tensors
-        n_np, z_np = n.detach().numpy(), z.detach().numpy()
+        n_np, z_np = n.detach().cpu().numpy(), z.detach().cpu().numpy()
 
         # gradient of forward pass
-        ddz = torch.from_numpy(bessel2ndDer(n_np, z_np, spherical_jn))
+        ddz = torch.from_numpy(bessel2ndDer(n_np, z_np, spherical_jn)).to(z.device)
 
         # apply chain rule
         # torch convention: use conjugate!
@@ -188,8 +188,8 @@ def sph_jn_der(n: torch.Tensor, z: torch.Tensor, **kwargs):
 class _AutoDiffYn(torch.autograd.Function):
     @staticmethod
     def forward(n, z):
-        n_np, z_np = n.detach().numpy(), z.detach().numpy()
-        result = torch.from_numpy(spherical_yn(n_np, z_np))
+        n_np, z_np = n.detach().cpu().numpy(), z.detach().cpu().numpy()
+        result = torch.from_numpy(spherical_yn(n_np, z_np)).to(z.device)
         return result
 
     @staticmethod
@@ -202,10 +202,10 @@ class _AutoDiffYn(torch.autograd.Function):
     @torch.autograd.function.once_differentiable  # todo: double diff support
     def backward(ctx, grad_result):
         n, z, result = ctx.saved_tensors
-        n_np, z_np = n.detach().numpy(), z.detach().numpy()
+        n_np, z_np = n.detach().cpu().numpy(), z.detach().cpu().numpy()
 
         # gradient of forward pass
-        dz = torch.from_numpy(spherical_yn(n_np, z_np, derivative=True))
+        dz = torch.from_numpy(spherical_yn(n_np, z_np, derivative=True)).to(z.device)
 
         # apply chain rule
         # torch convention: use conjugate!
@@ -244,8 +244,8 @@ def sph_yn(n: torch.Tensor, z: torch.Tensor, **kwargs):
 class _AutoDiffdYn(torch.autograd.Function):
     @staticmethod
     def forward(n, z):
-        n_np, z_np = n.detach().numpy(), z.detach().numpy()
-        result = torch.from_numpy(spherical_yn(n_np, z_np, derivative=True))
+        n_np, z_np = n.detach().cpu().numpy(), z.detach().cpu().numpy()
+        result = torch.from_numpy(spherical_yn(n_np, z_np, derivative=True)).to(z.device)
         return result
 
     @staticmethod
@@ -258,10 +258,10 @@ class _AutoDiffdYn(torch.autograd.Function):
     @torch.autograd.function.once_differentiable  # todo: double diff support
     def backward(ctx, grad_result):
         n, z, result = ctx.saved_tensors
-        n_np, z_np = n.detach().numpy(), z.detach().numpy()
+        n_np, z_np = n.detach().cpu().numpy(), z.detach().cpu().numpy()
 
         # gradient of forward pass
-        ddz = torch.from_numpy(bessel2ndDer(n_np, z_np, spherical_yn))
+        ddz = torch.from_numpy(bessel2ndDer(n_np, z_np, spherical_yn)).to(z.device)
 
         # apply chain rule
         # torch convention: use conjugate!
@@ -557,6 +557,61 @@ def pena_D3_n(
     -------
     torch.Tensor
         Log-derivative values for orders ``0..n``.
+
+    Notes
+    -----
+    Evaluated as ``D3_n = zeta_{n-1}/zeta_n - n/z`` from
+    :func:`pena_zeta_ratio_n`, which never forms ``zeta_n`` itself (no
+    overflow for small ``|z|``).
+    """
+    n_max = _pena_nmax(n)
+    rho = pena_zeta_ratio_n(n_max, z, D1=D1, eps=eps, precision=precision)
+    _z = torch.atleast_1d(torch.as_tensor(z)).to(dtype=rho.dtype)
+    z_safe = torch.where(_z.abs() < eps, _z + eps, _z)
+    n_arr = torch.arange(n_max + 1, device=rho.device, dtype=rho.real.dtype)
+    n_arr = n_arr.view((-1,) + (1,) * _z.ndim)
+    return rho - n_arr / z_safe.unsqueeze(0)
+
+
+def pena_zeta_ratio_n(
+    n: Union[torch.Tensor, int],
+    z: torch.Tensor,
+    D1: torch.Tensor = None,
+    eps: float = 1e-30,
+    precision: str = "double",
+):
+    """Ratios ``rho_n(z) = zeta_{n-1}(z) / zeta_n(z)`` for orders ``0..n``.
+
+    ``zeta_n = z h_n^(1)(z)`` is the Riccati-Hankel function, and
+    ``rho_0 = zeta_{-1}/zeta_0 = i``.
+
+    Parameters
+    ----------
+    n : int or torch.Tensor
+        Maximum order.
+    z : torch.Tensor
+        Complex argument(s).
+    D1 : torch.Tensor, optional
+        Precomputed ``D1`` values (used only for strongly absorbing ``z``).
+    eps : float, default=1e-30
+        Small denominator safeguard.
+    precision : {"single", "double"}, default="double"
+        Complex dtype selection.
+
+    Returns
+    -------
+    torch.Tensor
+        Ratios for orders ``0..n``.
+
+    Notes
+    -----
+    For real and weakly absorbing ``z`` (``|Im z| <= 1``) the ratio form of
+    the stable upward recurrence ``1/rho_n = (2n-1)/z - rho_{n-1}`` is used.
+    It is equivalent to the three-term upward recurrence for ``zeta_n`` but
+    stays bounded (``rho_n ~ z/(2n-1)`` for ``n >> |z|``), so it does not
+    overflow for small ``|z|``. Strongly absorbing arguments use the Peña &
+    Pal (2009) ``D3`` recurrence (``rho_n = D3_n + n/z``), since the upward
+    recurrence amplifies rounding errors by ``~exp(2 Im z)`` there.
     """
     n_max = _pena_nmax(n)
     if n_max < 0:
@@ -569,19 +624,15 @@ def pena_D3_n(
         dtype_c = torch.complex128
     _z = _z.to(dtype=dtype_c)
 
-    # Weakly absorbing arguments: zeta_n by stable upward recurrence. Peña's
-    # psi*zeta product recurrence below loses all digits at zeros of psi_n
-    # (e.g. real z = pi) and at small |z|. It is kept for strongly absorbing
-    # arguments, where the upward recurrence is unstable (~exp(2 Im z)).
     weak = _z.detach().imag.abs() <= _ZETA_UPWARD_MAX_IMAG
     if bool(weak.all()):
-        return _zeta_upward(n_max, _z, eps=eps)[1]
+        return _zeta_ratio_upward(n_max, _z, eps=eps)
 
     mixed = bool(weak.any())
     if mixed:
         # sanitise the unused branch of each element (finite values and grads)
         _z_up = torch.where(weak, _z, torch.ones_like(_z))
-        D3_up = _zeta_upward(n_max, _z_up, eps=eps)[1]
+        rho_up = _zeta_ratio_upward(n_max, _z_up, eps=eps)
         _z = torch.where(weak, 2.0 + 2.0j * _ZETA_UPWARD_MAX_IMAG, _z)
         D1 = None  # D1 must match the sanitised arguments
 
@@ -589,9 +640,13 @@ def pena_D3_n(
         D1 = pena_D1_n(n_max, _z, precision=precision)
     D1 = D1.to(dtype=dtype_c)
     D3_pena = _pena_D3_absorbing(n_max, _z, D1, eps)
+    # |z| > 1 here, so adding n/z back does not cancel badly
+    n_arr = torch.arange(n_max + 1, device=_z.device, dtype=_z.real.dtype)
+    n_arr = n_arr.view((-1,) + (1,) * _z.ndim)
+    rho_pena = D3_pena + n_arr / _z.unsqueeze(0)
     if mixed:
-        return torch.where(weak, D3_up, D3_pena)
-    return D3_pena
+        return torch.where(weak, rho_up, rho_pena)
+    return rho_pena
 
 
 #: |Im z| up to which zeta_n / D3_n use the upward recurrence (error ~e^(2 Im z) eps)
@@ -781,27 +836,51 @@ def _pena_psi_n(n_max, z, D1, eps=1e-30):
     return torch.stack(psi_list, dim=0)
 
 
-def _zeta_upward(n_max, z, eps=1e-30):
-    """``zeta_n(z)`` and ``D3_n(z)`` for orders ``0..n_max`` by upward recurrence.
+def _zeta_ratio_upward(n_max, z, eps=1e-30):
+    """``rho_n = zeta_{n-1}/zeta_n`` for orders ``0..n_max`` by upward recurrence.
 
-    ``zeta_n = z h_n^(1)(z)`` grows with ``n`` above the turning point, so the
-    three-term upward recurrence is stable for real and weakly absorbing
-    arguments, and needs no ``D1`` (hence no recurrence depth ``~|z|``).
-    Rounding errors excite the regular solution by ``~exp(2 Im z)``, so use
-    it only for ``|Im z|`` of order 1 or below.
+    Ratio form of ``zeta_n = (2n-1)/z zeta_{n-1} - zeta_{n-2}``:
+    ``1/rho_n = (2n-1)/z - rho_{n-1}``, with ``rho_0 = zeta_{-1}/zeta_0 = i``.
+    ``zeta_n`` grows with ``n`` above the turning point, so the recurrence is
+    stable for real and weakly absorbing arguments, and needs no ``D1`` (hence
+    no recurrence depth ``~|z|``). Rounding errors excite the regular solution
+    by ``~exp(2 Im z)``, so use it only for ``|Im z|`` of order 1 or below.
     """
     z_safe = torch.where(z.abs() < eps, z + eps, z)
-    zeta_m1 = torch.exp(1j * z)  # zeta_{-1} = cos z + i sin z
-    zeta_0 = -1j * zeta_m1  # zeta_0 = sin z - i cos z
-    zeta_list = [zeta_0]
-    D3_list = [zeta_m1 / zeta_0]  # D3_0 = zeta_{-1}/zeta_0 - 0/z = i
-    prev, curr = zeta_m1, zeta_0
+    rho = 1j * torch.ones_like(z)
+    rho_list = [rho]
     for nn in range(1, n_max + 1):
-        nxt = ((2 * nn - 1) / z_safe) * curr - prev
-        zeta_list.append(nxt)
-        D3_list.append(curr / nxt - nn / z_safe)
-        prev, curr = curr, nxt
-    return torch.stack(zeta_list, dim=0), torch.stack(D3_list, dim=0)
+        inv = ((2 * nn - 1) / z_safe) - rho
+        inv = torch.where(inv.abs() < eps, inv + eps, inv)
+        rho = 1.0 / inv
+        rho_list.append(rho)
+    return torch.stack(rho_list, dim=0)
+
+
+def _pena_psi_zeta_ratio(n_max, z, D1, rho, eps=1e-30):
+    """``R_n = psi_n(z) / zeta_n(z)`` for orders ``0..n_max``, overflow-free.
+
+    ``zeta_n`` overflows for ``n >> |z|`` (``~(2n-1)!!/z^(n+1)``) while
+    ``psi_n`` underflows. Where ``|zeta_n|`` exceeds ``finfo.max**0.4``,
+    ``|R_n| <~ |z| / |zeta_n|^2`` is far below the precision of all
+    contributing orders and is set to zero. ``zeta_n`` is frozen from there on,
+    so all intermediate values (and gradients) stay finite.
+    """
+    psi = _pena_psi_n(n_max, z, D1, eps=eps)
+    big = torch.finfo(z.real.dtype).max ** 0.4
+    one = torch.ones((), dtype=z.dtype, device=z.device)
+
+    zeta = -1j * torch.exp(1j * z)  # zeta_0 = sin z - i cos z
+    R_list = [psi[0] / zeta]
+    for nn in range(1, n_max + 1):
+        frozen = zeta.detach().abs() > big
+        rho_n = rho[nn, ...]
+        rho_n = torch.where(rho_n.abs() < eps, rho_n + eps, rho_n)
+        zeta = torch.where(frozen, zeta, zeta / rho_n)
+        huge = zeta.detach().abs() > big
+        zeta_safe = torch.where(huge, one, zeta)
+        R_list.append(torch.where(huge, torch.zeros_like(zeta), psi[nn] / zeta_safe))
+    return torch.stack(R_list, dim=0)
 
 
 # --- torch-native spherical Bessel functions via recurrences
