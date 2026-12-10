@@ -1,0 +1,122 @@
+# encoding: utf-8
+"""
+Infinite cylinders (2D Mie theory)
+==================================
+
+Scattering by an infinitely long silicon nanowire (axis along y) at normal
+incidence:
+
+- efficiency spectra for both polarizations (E parallel / perpendicular to the
+  wire axis),
+- decomposition into the cylindrical orders n = 0, 1, 2, ...,
+- angular scattering patterns,
+- the gradient of the scattering with respect to the radius.
+
+author: P. Wiecha, 12/2026
+"""
+# %%
+# imports
+# -------
+
+import matplotlib.pyplot as plt
+import torch
+
+import pymiediff as pmd
+
+# %%
+# setup
+# -----
+# A silicon wire of 80 nm radius in air. Numbers in `mat_layers` / `mat_env`
+# are refractive indices; tabulated materials come from the database.
+
+wl0 = torch.linspace(400.0, 1000.0, 301)
+k0 = 2 * torch.pi / wl0
+
+wire = pmd.Cylinder(
+    r_layers=[80.0],
+    mat_layers=[pmd.materials.MatDatabase("Si")],
+    mat_env=1.0,
+)
+print(wire)
+
+# %%
+# efficiency spectra
+# ------------------
+# `_par`: incident E parallel to the wire axis, `_perp`: perpendicular. The
+# efficiencies are relative to the geometric cross section per unit length,
+# the diameter 2 r.
+
+cs = wire.get_cross_sections(k0)
+
+fig, ax = plt.subplots(1, 2, figsize=(9, 3.5), sharey=True)
+for i, pol in enumerate(["par", "perp"]):
+    ax[i].plot(wl0, cs["q_ext_" + pol], label="$Q_{ext}$")
+    ax[i].plot(wl0, cs["q_sca_" + pol], label="$Q_{sca}$")
+    ax[i].plot(wl0, cs["q_abs_" + pol], label="$Q_{abs}$")
+    ax[i].set_title("E {} to axis".format("parallel" if pol == "par" else "perpendicular"))
+    ax[i].set_xlabel("wavelength (nm)")
+ax[0].set_ylabel("efficiency")
+ax[0].legend()
+plt.tight_layout()
+plt.show()
+
+# %%
+# cylindrical orders
+# ------------------
+# `q_sca_orders` has the shape (2, n_max + 1, N_wavelengths): polarization,
+# order n = 0..n_max (the factor 2 of the orders +n and -n is included).
+
+fig, ax = plt.subplots(1, 2, figsize=(9, 3.5), sharey=True)
+for i, pol in enumerate(["par", "perp"]):
+    for n in range(4):
+        ax[i].plot(wl0, cs["q_sca_orders"][i, n], label=f"n = {n}")
+    ax[i].plot(wl0, cs["q_sca_" + pol], "k--", lw=1, label="total")
+    ax[i].set_title("E {} to axis".format("parallel" if pol == "par" else "perpendicular"))
+    ax[i].set_xlabel("wavelength (nm)")
+ax[0].set_ylabel("$Q_{sca}$")
+ax[1].legend()
+plt.tight_layout()
+plt.show()
+
+# %%
+# angular scattering
+# ------------------
+# Differential scattering cross section per unit length in the plane
+# perpendicular to the axis (theta = 0: forward), at three wavelengths.
+
+theta = torch.linspace(0.0, 2 * torch.pi, 361)
+fig = plt.figure(figsize=(9, 3))
+for i, wl in enumerate([450.0, 600.0, 800.0]):
+    ang = wire.get_angular_scattering(2 * torch.pi / torch.tensor(wl), theta)
+    ax = plt.subplot(1, 3, i + 1, polar=True)
+    ax.plot(theta, ang["dcs_par"], label="E parallel")
+    ax.plot(theta, ang["dcs_perp"], label="E perpendicular")
+    ax.set_title(f"{wl:.0f} nm")
+    ax.set_yticklabels([])
+ax.legend(loc="center left", bbox_to_anchor=(1.2, 0.5))
+plt.tight_layout()
+plt.show()
+
+# %%
+# gradient with respect to the radius
+# -----------------------------------
+# All results are differentiable. Here: the derivative of the scattering
+# efficiency (E parallel) at 600 nm with respect to the wire radius, for many
+# radii at once with the functional API.
+
+radii = torch.linspace(20.0, 200.0, 181).unsqueeze(1).requires_grad_(True)
+k0_600 = 2 * torch.pi / torch.tensor([600.0])
+eps_si = pmd.materials.MatDatabase("Si").get_epsilon(wavelength=torch.tensor([600.0]))
+q = pmd.cylinder.cross_sections(k0_600, radii, eps_si.reshape(1, 1), eps_env=1.0)["q_sca_par"]
+q.sum().backward()
+
+fig, ax = plt.subplots(1, 2, figsize=(9, 3))
+ax[0].plot(radii.detach(), q.detach())
+ax[0].set_ylabel("$Q_{sca}$ (E parallel), 600 nm")
+ax[1].plot(radii.detach(), radii.grad)
+ax[1].axhline(0, color="k", lw=0.5)
+ax[1].set_ylabel("$dQ_{sca} / dr$ (1/nm)")
+for a in ax:
+    a.set_xlabel("radius (nm)")
+plt.tight_layout()
+plt.show()

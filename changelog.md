@@ -7,6 +7,11 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
 
 ### Added
 
+ - **infinite cylinders** (2D Mie theory): `pmd.Cylinder` and `pmd.cylinder`
+   (Mie coefficients, cross sections per unit length, angular scattering) for homogeneous
+   cylinders at normal incidence, both polarizations, differentiable, batched and on GPU.
+   New gallery example `ex_12_cylinders`.
+
  - offline guide for AI coding agents (and humans in a hurry), shipped with the package so it
    matches the installed version: `python -m pymiediff.guide` (overview with a complete
    script, units and the common traps), topic pages, and an API reference built from the
@@ -15,6 +20,12 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
    agent imports pymiediff (`PYMIEDIFF_QUIET=1` turns it off).
  - documentation: "Using pymiediff with AI agents" page, the guide pages, and a setup page
    for agents (`agent-setup.md`, one sentence to paste into an agent) plus `llms.txt`.
+
+### Fixed
+
+ - Python numbers and lists as inputs (e.g. `eps_env=1.77`, `r_layers=[80.3]`) were converted
+   to single precision, which limited results to ~1e-8 relative accuracy. They are now
+   double precision.
 
 ### Changed
 

@@ -1,12 +1,12 @@
 ---
 name: pymiediff
-description: Use when asked to compute light scattering by spherical particles with Mie theory - homogeneous spheres, core-shell or multilayer nanoparticles, scattering / extinction / absorption spectra and cross sections, multipole (dipole, quadrupole) decomposition, angular scattering patterns, near fields inside and around a sphere, Mie coefficients; gradients of any of these (inverse design / optimization of particle radii or materials); or whenever the user mentions pymiediff.
+description: Use when asked to compute light scattering by spherical particles or infinitely long cylinders (wires, fibers) with Mie theory - homogeneous spheres, core-shell or multilayer nanoparticles, homogeneous cylinders, scattering / extinction / absorption spectra and cross sections, multipole (dipole, quadrupole) decomposition, angular scattering patterns, near fields inside and around a sphere, Mie coefficients; gradients of any of these (inverse design / optimization of particle radii or materials); or whenever the user mentions pymiediff.
 ---
 
 # pymiediff
 
 pymiediff is a PyTorch Mie theory library for spherical particles with any number
-of concentric layers in a homogeneous medium: differentiable, vectorized over
+of concentric layers, and for infinite cylinders, in a homogeneous medium: differentiable, vectorized over
 wavelengths and particles, GPU capable. It ships an offline guide that matches the
 installed version: read it before writing code, it is faster than reading the
 source.
@@ -44,6 +44,9 @@ source.
 - Large near-field maps: pass `chunk_size=` to bound memory.
 - Gradients: keep everything in torch tensors from the parameter to the loss;
   optimize real and imaginary parts of permittivities as separate real tensors.
+- Cylinders (`pmd.Cylinder`, topic `cylinders`): cross sections are per unit
+  length, efficiencies relative to the diameter 2r, two polarizations (`_par`: E
+  along the axis, `_perp`), orders start at n = 0.
 - Several particles, substrates: convert to torchgdm models (topic `torchgdm`); do
   not superpose single-particle Mie fields.
 

@@ -27,6 +27,16 @@
 
 
 
+## cylinders (2D)
+
+ - infinite circular cylinders, axis along y, plane wave along +z (normal incidence)
+ - Mie orders run from **n = 0** (n = 0 contributes, unlike spheres); orders +n and -n
+   are equal at normal incidence (factor 2 for n >= 1)
+ - polarization suffixes: `_par` (incident E parallel to the axis, B&H case I,
+   coefficients `b_n`), `_perp` (E perpendicular, case II, `a_n`); no suffix: average
+ - cross sections per unit length (`cs_*`, in nm), efficiencies relative to 2 r
+
+
 ## vectorization
  - first dimension: Mie order `n`
  - second dimension: particles

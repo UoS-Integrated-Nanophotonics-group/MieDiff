@@ -25,6 +25,10 @@ of the installed package with every page.
 :heading-offset: 1
 ```
 
+```{include} ../../src/pymiediff/guide/cylinders.md
+:heading-offset: 1
+```
+
 ```{include} ../../src/pymiediff/guide/torchgdm.md
 :heading-offset: 1
 ```

@@ -1,0 +1,87 @@
+# Infinite cylinders (2D Mie theory)
+
+`pmd.Cylinder` and `pmd.cylinder` compute scattering by an infinitely long,
+homogeneous circular cylinder (wire, fiber, nanowire), axis along y, in a lossless
+medium. The plane wave travels along +z, perpendicular to the axis (normal
+incidence). Everything is differentiable, batched and GPU capable, as for spheres.
+
+Not yet available: core-shell / multilayer cylinders, near fields, oblique
+incidence.
+
+```python
+import torch
+import pymiediff as pmd
+
+wl = torch.linspace(400.0, 1000.0, 121)
+k0 = 2 * torch.pi / wl
+c = pmd.Cylinder(r_layers=[100.0],                              # radius, nm
+                 mat_layers=[pmd.materials.MatDatabase("Si")],   # one material
+                 mat_env=1.0)                                    # number: refractive index
+cs = c.get_cross_sections(k0)
+print(cs["q_sca_par"].shape)              # (121,)
+print(float(wl[cs["q_sca_perp"].argmax()]))
+```
+
+## Two polarizations
+
+Results come for both polarizations of the incident wave and their average:
+
+| suffix | incident E | Bohren & Huffman | coefficients |
+|---|---|---|---|
+| `_par` | parallel to the cylinder axis | case I (often "TM") | `b_n` |
+| `_perp` | perpendicular to the axis | case II (often "TE") | `a_n` |
+| (none) | unpolarized: mean of both | | |
+
+"TE" and "TM" are used both ways in the literature: say "E parallel / perpendicular
+to the axis" in reports.
+
+## Cross sections per unit length
+
+- `cs_ext_par`, `cs_sca_par`, `cs_abs_par`, ... are cross sections **per unit
+  length** (unit: nm, i.e. nm² per nm of cylinder), also called cross widths.
+- Efficiencies `q_*` are relative to the geometric cross section per unit length,
+  `cs_geo` = 2 r (the diameter), not pi r².
+- Order-resolved: `q_ext_orders`, `q_sca_orders` of shape `(2, n_max + 1, ...)`:
+  axis 0 is `par`, `perp`; axis 1 the order **n = 0 .. n_max**. Unlike spheres the
+  order n = 0 exists and contributes (for E parallel it dominates thin wires); the
+  factor 2 of orders ±n is included, so summing axis 1 gives the polarized total.
+
+## Angular scattering
+
+```python
+theta = torch.linspace(0.0, 2 * torch.pi, 361)    # in the plane perpendicular to the axis
+ang = c.get_angular_scattering(k0[60], theta)      # one wavelength: (361,)
+dcs = ang["dcs_par"]                               # dC/dtheta per unit length, nm / rad
+total = torch.trapezoid(dcs, theta)                # = cs_sca_par at this wavelength
+```
+
+Keys: `T_par`, `T_perp` (complex amplitudes, B&H T_1, T_2), `i_par` = |T_par|²,
+`i_perp`, `i_unpol`, and `dcs_par`, `dcs_perp`, `dcs_unpol` = 2 i / (pi k), whose
+integral over theta from 0 to 2 pi is the scattering cross section per unit length.
+theta = 0 is forward.
+
+## Many cylinders, gradients
+
+The functional API takes batches with the shapes of the sphere API, with L = 1:
+`r_layers` `(N_particles, 1)`, `eps_layers` `(N_particles, 1, N_k0)` or `(1, N_k0)`
+for one material, `eps_env` a **permittivity**:
+
+```python
+import torch
+import pymiediff as pmd
+
+k0 = 2 * torch.pi / torch.tensor([633.0])
+r = torch.linspace(20.0, 300.0, 141).unsqueeze(1).requires_grad_(True)   # (141, 1)
+cs = pmd.cylinder.cross_sections(k0, r_layers=r, eps_layers=[12.0 + 0.1j],
+                                 eps_env=1.0)
+print(cs["q_sca_par"].shape)                       # (141, 1)
+cs["q_sca_par"].sum().backward()                   # d Q / d r for every radius
+print(r.grad.shape)
+```
+
+## Accuracy
+
+The coefficients agree with scipy's complex Bessel functions to ~1e-15 and with
+treams to ~1e-8 (treams' own precision). The truncation `x + 4 x^(1/3) + 2`
+(at least |m x|) is automatic; `n_max=` overrides it. Thin and thick cylinders can
+be mixed in one batch.

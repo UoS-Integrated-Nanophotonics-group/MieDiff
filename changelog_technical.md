@@ -6,6 +6,56 @@ Versions up to v0.12 are listed in `changelog.md` only.
 
 ## [v0.15] - unreleased
 
+### Added - infinite cylinders (2D Mie theory, roadmap phase F1)
+
+ - new module `pymiediff.cylinder`: `mie_coefficients`, `cross_sections`,
+   `angular_scattering` for homogeneous circular cylinders (axis along y) in a lossless
+   medium at normal incidence (Bohren & Huffman Sec. 8.4), batched over cylinders and
+   wavelengths with the shapes of the sphere API (`r_layers` `(N, 1)`, `eps_layers`,
+   `eps_env`; dimension 0 = order). Coefficients `b_n` (incident E parallel to the axis,
+   B&H case I) and `a_n` (E perpendicular, case II) for n = 0..n_max, in the form of
+   B&H Eq. 8.38 divided by J_n(mx), so only the log-derivative D_n(mx) of the complex
+   internal argument is needed.
+ - Outputs per polarization (`_par`, `_perp`) and unpolarized (mean): `q_ext`, `q_sca`,
+   `q_abs` (relative to `cs_geo` = 2r) and `cs_*` (per unit length); order-resolved
+   `q_ext_orders`, `q_sca_orders` `(2, n_max + 1, ...)` with the factor 2 of +-n;
+   angular `T_par`, `T_perp`, `i_*`, and `dcs_* = 2 |T|^2 / (pi k)` whose integral over
+   0..2 pi is `cs_sca`.
+ - new `pmd.Cylinder` (subclass of `Particle`: same materials and devices, one layer).
+   `get_nearfields` raises `NotImplementedError` (phase F2).
+ - special functions (`pymiediff.special`), pure torch with autograd:
+   - `bessel_jy_real(n_max, x)`: J_n, Y_n of real argument. J_n by Miller's downward
+     recurrence on values with per-element rescaling (no division by Bessel values:
+     finite gradients also at zeros of J_n), normalized with J_0 + 2 sum J_2k = 1; Y_0,
+     Y_1 from the Neumann series, Y_n by upward recurrence. ~1e-15 absolute vs scipy up
+     to x = 800, n = 50. (`torch.special.bessel_j0` etc. are only ~1e-7 accurate and
+     have no autograd.)
+   - `cyl_D1_n(n_max, z)`: D_n = J_n'/J_n of complex argument by downward recurrence
+     from beyond the turning point (as the spherical D1).
+ - Y_n overflows for n >> x (thin and thick cylinders in one batch): it is frozen there
+   and the coefficients (< 1 / big) are set to 0; values and gradients stay finite.
+ - Truncation: x + 4 x^(1/3) + 2, at least |m x|, largest of the batch.
+ - Validation (`tests/test_cylinder.py`, 21 tests): coefficients vs scipy (complex
+   Bessel functions) to 1e-12 for dielectric, absorbing, metal (in a medium), large
+   (x ~ 50) and thin cylinders; one case vs mpmath to 1e-15; cross widths vs
+   `treams.TMatrixC` to 1e-6 (treams differs by ~3e-8 at all orders); lossless
+   q_abs ~ 0 and lossy q_abs > 0; angular integral and optical theorem to 1e-12;
+   quasi-static limit of thin wires (2D polarizabilities (eps - 1) pi r^2 and
+   2 (eps - 1)/(eps + 1) pi r^2); 0.5 nm and 3 um cylinders in one batch (double and
+   single precision); gradcheck; CUDA.
+ - Speed: 200 cylinders x 64 wavelengths: 50 ms CPU, 13 ms GPU (RTX 4090).
+ - offline guide: new topic `cylinders`; overview and skill mention cylinders. Gallery
+   example `ex_12_cylinders` (spectra, orders, angular patterns, radius gradient).
+
+### Fixed - input precision
+
+ - Python numbers and lists (e.g. `eps_env=1.77`, `r_layers=[80.3]`, `k0` as float) went
+   through `torch.as_tensor` and became float32 / complex64, so double-precision results
+   were limited to ~1e-8 relative accuracy (sphere solver and `Particle`). New helper
+   `helper._as_tensor`: Python numbers and lists become float64 / complex128, integers
+   float64; tensors and numpy arrays keep their dtype (and their autograd graph). Used for
+   all inputs of the functional API and of `Particle`.
+
 ### Added - documentation for AI coding agents
 
 Modelled on torchgdm's agent documentation, so that agents (also small local models)
