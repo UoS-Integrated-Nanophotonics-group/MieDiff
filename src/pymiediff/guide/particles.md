@@ -43,6 +43,7 @@ print(pmd.materials.list_available_materials())   # 'si', 'au', 'ag', 'sio2', 't
 si = pmd.materials.MatDatabase("Si")               # name is not case-sensitive
 wl = torch.tensor([500.0, 600.0, 700.0])
 eps_si = si.get_epsilon(wavelength=wl)             # complex permittivity, shape (3,)
+eps_650 = si.get_epsilon(wavelength=torch.tensor([650.0]))   # ONE wavelength: 0-dim tensor
 const = pmd.materials.MatConstant(2.1 + 0.01j)     # a PERMITTIVITY (n = 1.45)
 ```
 

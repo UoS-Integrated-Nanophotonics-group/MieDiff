@@ -48,6 +48,13 @@ find and use pymiediff correctly without reading the source.
    `PYMIEDIFF_SLOW_TESTS=1`), command line, skill installation, entry points, and the
    hint logic. Checked end to end: wheel installed in a clean Python 3.10 environment
    (torch 2.14.1 CPU), setup page steps and smoke test output.
+ - Tested with a small local model (Qwen4-35B-A3B, agent pi, isolated configuration
+   without other skills): it followed `agent-setup.md` (new venv, install, smoke test
+   matched, skill installed), then solved three tasks in fresh sessions correctly (core-shell
+   spectrum with ED / MD peaks, gradient optimization of a core radius with multi-start,
+   near-field map at the MD resonance; all within 1 nm / 0.3 % of reference values). The
+   errors it hit on the way (e.g. `backend=` passed to `Particle`, one-wavelength
+   `get_epsilon` returning a 0-dim tensor) are now addressed in the guide.
  - `MatConstant` docstring: it takes the permittivity (it said "constant material index").
  - API docs: `helper.tg` entry fixed (it pointed to a non-existent `pymiediff.tg`).
 
