@@ -4,7 +4,8 @@ pymiediff.main
 ==============
 
 High‑level interface for a single spherical (core / multishell) particle,
-and for an infinitely long cylinder (:class:`Cylinder`).
+and for an infinitely long, homogeneous cylinder (:class:`Cylinder`; single
+material only, multilayer cylinders are not supported yet).
 
 The module defines the :class:`Particle` class, which bundles core radius,
 shell(s) radius (optional), core/shells/environment materials and the device on
@@ -438,6 +439,12 @@ class Cylinder(Particle):
     ``par`` (incident E parallel to the axis) and ``perp`` (perpendicular),
     and their average.
 
+    Only **homogeneous** cylinders (a single material) are supported:
+    ``r_layers`` must have exactly one entry. Core-shell and multilayer
+    cylinders, near fields and oblique incidence are not implemented yet
+    (``NotImplementedError``). The argument is called ``r_layers`` only for
+    consistency with :class:`Particle`.
+
     Examples
     --------
     >>> import torch, pymiediff as pmd
@@ -460,11 +467,13 @@ class Cylinder(Particle):
         Parameters
         ----------
         r_layers : float, list or torch.Tensor
-            Cylinder radius (nm), one entry (homogeneous cylinders only).
+            Cylinder radius (nm), exactly one entry: homogeneous cylinders
+            only, several layers raise ``NotImplementedError``.
         eps_layers : list or torch.Tensor, optional
-            Permittivity, shape ``(1,)`` or ``(1, N_k0)``.
+            Permittivity of the single material, shape ``(1,)`` or ``(1, N_k0)``.
         mat_layers : list, optional
-            One material: a pymiediff material or a number (refractive index).
+            Exactly one material: a pymiediff material or a number (refractive
+            index).
         mat_env : material or number, default=1.0
             Medium (a number is the refractive index). Lossless only.
         device : str or torch.device, optional

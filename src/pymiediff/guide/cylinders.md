@@ -5,8 +5,10 @@ homogeneous circular cylinder (wire, fiber, nanowire), axis along y, in a lossle
 medium. The plane wave travels along +z, perpendicular to the axis (normal
 incidence). Everything is differentiable, batched and GPU capable, as for spheres.
 
-Not yet available: core-shell / multilayer cylinders, near fields, oblique
-incidence.
+**Homogeneous cylinders only.** `r_layers` must have exactly one radius and
+one material; core-shell or multilayer cylinders raise `NotImplementedError`
+(the `r_layers` / `eps_layers` names and layer axis only mirror the sphere API).
+Also not yet available: near fields, oblique incidence.
 
 ```python
 import torch

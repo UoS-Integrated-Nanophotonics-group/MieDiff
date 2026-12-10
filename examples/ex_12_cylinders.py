@@ -3,8 +3,8 @@
 Infinite cylinders (2D Mie theory)
 ==================================
 
-Scattering by an infinitely long silicon nanowire (axis along y) at normal
-incidence:
+Scattering by an infinitely long, homogeneous silicon nanowire (axis along y)
+at normal incidence (only homogeneous cylinders are supported so far):
 
 - efficiency spectra for both polarizations (E parallel / perpendicular to the
   wire axis),

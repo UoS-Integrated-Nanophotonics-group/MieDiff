@@ -20,6 +20,12 @@ spheres, the orders run from ``n = 0``: ``n = 0`` and ``n >= 1`` contribute,
 and orders ``+n`` and ``-n`` are equal at normal incidence (factor 2 for
 ``n >= 1``).
 
+Limitations: only **homogeneous** cylinders (one material, one radius) are
+supported. Core-shell and multilayer cylinders are not implemented yet
+(``r_layers`` with more than one layer raises ``NotImplementedError``); the
+layer axis of ``r_layers`` / ``eps_layers`` is kept only for consistency with
+the sphere API. Near fields and oblique incidence are not available either.
+
 Shapes follow the sphere solver (:mod:`pymiediff.multishell`): dimension 0 is
 the order, 1 the particle, 2 the wavelength, 3 angles.
 
@@ -70,17 +76,18 @@ def mie_coefficients(
     n_max=None,
     precision="double",
 ) -> dict:
-    """Mie coefficients of infinite circular cylinders at normal incidence.
+    """Mie coefficients of homogeneous infinite circular cylinders, normal incidence.
 
     Parameters
     ----------
     k0 : tensor-like
         Vacuum wavenumber(s) ``2 pi / wavelength`` (rad/nm), shape ``(N_k0,)``.
     r_layers : tensor-like
-        Cylinder radius (nm): shape ``(1,)`` or ``(N_part, 1)``. The layer axis
-        is kept for future multilayer cylinders; only one layer is supported.
+        Cylinder radius (nm): shape ``(1,)`` or ``(N_part, 1)``. Homogeneous
+        cylinders only: the layer axis must have length 1 (more layers raise
+        ``NotImplementedError``; it is kept for consistency with spheres).
     eps_layers : tensor-like
-        Permittivity of the cylinder: ``(1,)``, ``(N_part, 1)``, ``(1, N_k0)``
+        Permittivity of the (single) cylinder material: ``(1,)``, ``(N_part, 1)``, ``(1, N_k0)``
         or ``(N_part, 1, N_k0)``.
     eps_env : tensor-like, default=1.0
         Permittivity of the (lossless) medium, scalar or ``(N_k0,)``.
@@ -204,7 +211,7 @@ def cross_sections(
     n_max=None,
     precision="double",
 ) -> dict:
-    """Extinction, scattering and absorption per unit length of cylinders.
+    """Extinction, scattering and absorption per unit length of homogeneous cylinders.
 
     Parameters
     ----------
@@ -275,7 +282,7 @@ def angular_scattering(
     n_max=None,
     precision="double",
 ) -> dict:
-    """Angular scattering of cylinders in the plane perpendicular to the axis.
+    """Angular scattering of homogeneous cylinders, plane perpendicular to the axis.
 
     Parameters
     ----------

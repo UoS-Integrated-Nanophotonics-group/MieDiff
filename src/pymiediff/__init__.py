@@ -55,8 +55,9 @@ like cross sections, angular scattering and near-fields
 Cylinder
 --------
 
-Mie theory of infinitely long circular cylinders (2D): Mie coefficients,
-cross sections per unit length and angular scattering at normal incidence.
+Mie theory of infinitely long, homogeneous circular cylinders (2D): Mie
+coefficients, cross sections per unit length and angular scattering at normal
+incidence. Multilayer (core-shell) cylinders are not supported yet.
 
 .. autosummary::
    :toctree: generated/
