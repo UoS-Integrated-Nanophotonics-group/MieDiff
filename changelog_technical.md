@@ -32,8 +32,16 @@ Versions up to v0.12 are listed in `changelog.md` only.
      have no autograd.)
    - `cyl_D1_n(n_max, z)`: D_n = J_n'/J_n of complex argument by downward recurrence
      from beyond the turning point (as the spherical D1).
- - Y_n overflows for n >> x (thin and thick cylinders in one batch): it is frozen there
-   and the coefficients (< 1 / big) are set to 0; values and gradients stay finite.
+ - Y_n overflows for n >> x (thin and thick cylinders in one batch, and n_max ~ |m x|
+   for high-index or metallic cylinders): `bessel_jy_real` caps |Y_n| at
+   finfo.max**0.45 (zero gradient) instead of returning -inf, the coefficients there
+   (< 1 / big) are set to 0; values and gradients stay finite. (Before the cap, -inf in
+   the graph gave NaN gradients w.r.t. the radius from x ~ 300 for Si-like cylinders,
+   although the forward values were right.)
+ - Large cylinders: stable up to x ~ 1e4 (15 000 orders for n = 1.5). Vs scipy to
+   2e-11 at x = 1e4; lossless q_abs ~ 1e-16; autograd = finite differences at x = 1000
+   (metal m = 0.1 + 3.5i). Real-argument J_n, Y_n: error / |H_n| ~ 1e-13 (x = 1e3) to
+   2e-11 (x = 2e4), the x * eps conditioning.
  - Truncation: x + 4 x^(1/3) + 2, at least |m x|, largest of the batch.
  - Validation (`tests/test_cylinder.py`, 21 tests): coefficients vs scipy (complex
    Bessel functions) to 1e-12 for dielectric, absorbing, metal (in a medium), large

@@ -118,8 +118,9 @@ def mie_coefficients(
     ``D_n`` of the complex internal argument comes from a downward
     recurrence, ``J_n`` and ``Y_n`` of the real external argument from
     :func:`pymiediff.special.bessel_jy_real`. Where ``|Y_n(x)|`` is too large
-    for the floating point range (high orders of thin cylinders in a batch
-    with thick ones) the coefficients are below the precision and set to 0.
+    for the floating point range (orders ``n >> x``: thin cylinders in a
+    batch with thick ones, or ``n_max ~ |m x|`` for high-index and metallic
+    cylinders) the coefficients are below the precision and set to 0.
     """
     dtype_r, dtype_c = _dtypes(precision)
     k0, r_layers, eps_layers, eps_env, _, n_env = _broadcast_mie_layers(
@@ -154,8 +155,9 @@ def mie_coefficients(
     Y_der = torch.cat([-Y[1:2], Y[:n_max] - (nn / x) * Y[1 : n_max + 1]], dim=0)
     J, Y = J[: n_max + 1], Y[: n_max + 1]
 
-    # Y_n overflows for n >> x: freeze it (finite values for autograd) and
-    # set the coefficients to zero there, they are ~J_n/Y_n < 1/big
+    # |Y_n| is huge for n >> x (capped at max**0.45 by bessel_jy_real, so
+    # that no inf enters the graph): freeze it (finite values for autograd)
+    # and set the coefficients to zero there, they are ~J_n/Y_n < 1/big
     big = torch.finfo(dtype_r).max ** 0.4
     huge = (Y.detach().abs() > big) | (Y_der.detach().abs() > big)
     huge = torch.cummax(huge.to(torch.int8), dim=0).values.bool()

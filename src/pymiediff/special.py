@@ -1552,9 +1552,13 @@ def bessel_jy_real(n_max: int, x: torch.Tensor):
     ``Y_1 = -Y_0' = (2/pi) [(ln(x/2) + gamma) J_1 - J_0 / x]
     + (2/pi) sum_k (-1)^k (J_2k-1 - J_2k+1) / k``,
 
-    then ``Y_n`` by the (stable) upward recurrence. ``Y_n`` overflows for
-    ``n >> x``; callers must handle large values (see
-    :func:`pymiediff.cylinder.mie_coefficients`).
+    then ``Y_n`` by the (stable) upward recurrence. ``|Y_n|`` grows without
+    bound for ``n >> x``: where it exceeds ``finfo.max ** 0.45`` it is set to
+    ``-finfo.max ** 0.45`` (``Y_n < 0`` there), with zero gradient, instead of
+    overflowing to ``-inf`` (an infinite value gives NaN gradients even where
+    the caller masks it out). Callers must treat such values as overflow (see
+    :func:`pymiediff.cylinder.mie_coefficients`, which drops these orders
+    above ``finfo.max ** 0.4``).
     """
     n_max = int(n_max)
     x = torch.as_tensor(x)
@@ -1605,8 +1609,11 @@ def bessel_jy_real(n_max: int, x: torch.Tensor):
     ).sum(0)
 
     Y = [y0, y1]
+    y_cap = torch.finfo(x.dtype).max ** 0.45
     for n in range(1, n_max):
-        Y.append((2.0 * n / x) * Y[-1] - Y[-2])
+        y_new = (2.0 * n / x) * Y[-1] - Y[-2]
+        y_new = torch.where(y_new.detach().abs() > y_cap, -y_cap, y_new)
+        Y.append(y_new)
     return torch.stack(J[: n_max + 1], dim=0), torch.stack(Y[: n_max + 1], dim=0)
 
 

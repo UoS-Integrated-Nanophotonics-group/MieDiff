@@ -148,6 +148,27 @@ def test_thin_and_thick_in_one_batch(precision, rtol):
     torch.testing.assert_close(batch["q_ext"][:1], alone["q_ext"], rtol=rtol, atol=0)
 
 
+@pytest.mark.parametrize("precision", ["double", "single"])
+def test_gradients_finite_where_y_n_overflows(precision):
+    """Orders with n >> x (Y_n beyond the float range) must not give NaN gradients.
+
+    They occur for high-index and metallic cylinders (n_max ~ |m x|, here forced
+    by n_max = 600 at x ~ 126) and for thin cylinders in a batch with thick ones.
+    """
+    J, Y = bessel_jy_real(600, torch.tensor([126.0], **F64))
+    assert torch.isfinite(Y).all() and bool(Y[-1] < -1e100)
+    k0 = torch.tensor([2 * np.pi / 500.0], **F64)
+    eps = torch.tensor([3.9**2 + 0.1j], **C128)
+    for r0, n_max in (([[1e4]], 600), ([[1e4]], None), ([[0.5], [1e4]], None)):
+        r = torch.tensor(r0, **F64, requires_grad=True)
+        q = cyl.cross_sections(k0, r, eps, n_max=n_max, precision=precision)["q_sca"].sum()
+        (g,) = torch.autograd.grad(q, r)
+        assert torch.isfinite(g).all(), (r0, n_max, g)
+        if n_max is None and r.shape[0] == 1:
+            torch.testing.assert_close(g, g_forced, rtol=1e-10 if precision == "double" else 1e-3, atol=0)
+        g_forced = g
+
+
 def test_gradients_vs_finite_differences():
     k0 = 2 * torch.pi / torch.tensor([500.0, 700.0], **F64)
 
