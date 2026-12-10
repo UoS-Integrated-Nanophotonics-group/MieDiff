@@ -434,13 +434,14 @@ class Cylinder(Particle):
     Same materials and devices as :class:`Particle`, with the observables of
     :mod:`pymiediff.cylinder`: cross sections per unit length and angular
     scattering in the plane perpendicular to the axis, for a plane wave at
-    normal incidence along +z. Results are given for both polarizations,
+    normal incidence along +z, and near fields. Results are given for both polarizations,
     ``par`` (incident E parallel to the axis) and ``perp`` (perpendicular),
     and their average.
 
     Homogeneous, core-shell and multilayer cylinders: as for spheres,
     ``r_layers`` are the cumulative outer radii of the layers, from the core
-    outwards. Near fields and oblique incidence are not implemented yet.
+    outwards. Near fields: :meth:`get_nearfields`. Oblique incidence is not
+    implemented yet.
 
     Examples
     --------
@@ -536,9 +537,19 @@ class Cylinder(Particle):
         theta = _as_tensor(theta, device=self.device)
         return self._call(cylinder.angular_scattering, k0, theta, **kwargs)
 
-    def get_nearfields(self, *args, **kwargs):
-        """Not implemented yet for cylinders."""
-        raise NotImplementedError("Near fields of cylinders are not implemented yet.")
+    def get_nearfields(self, k0: torch.Tensor, r_probe: torch.Tensor, **kwargs) -> dict:
+        """Near fields at Cartesian positions (nm), for both polarizations.
+
+        The cylinder axis is the y axis, the plane wave propagates along +z.
+        Keys ``E_i``, ``H_i``, ``E_s``, ``H_s``, ``E_t``, ``H_t`` with suffix
+        ``_par`` (incident E along the axis) or ``_perp``, each of shape
+        ``(N_k0, N_pos, 3)`` for one cylinder. See
+        :func:`pymiediff.cylinder.nearfields`.
+        """
+        from pymiediff import cylinder
+
+        r_probe = _as_tensor(r_probe, device=self.device)
+        return self._call(cylinder.nearfields, k0, r_probe, **kwargs)
 
 
 if __name__ == "__main__":

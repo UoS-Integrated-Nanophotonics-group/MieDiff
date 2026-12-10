@@ -8,7 +8,7 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
 ### Added
 
  - **infinite cylinders** (2D Mie theory): `pmd.Cylinder` and `pmd.cylinder`
-   (Mie coefficients, cross sections per unit length, angular scattering) for homogeneous,
+   (Mie coefficients, cross sections per unit length, angular scattering, near fields) for homogeneous,
    core-shell and multilayer cylinders at normal incidence, both polarizations, differentiable, batched and on GPU.
    New gallery example `ex_12_cylinders`.
 

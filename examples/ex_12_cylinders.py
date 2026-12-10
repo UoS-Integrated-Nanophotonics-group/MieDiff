@@ -12,7 +12,8 @@ radii and materials):
 - decomposition into the cylindrical orders n = 0, 1, 2, ...,
 - angular scattering patterns,
 - the gradient of the scattering with respect to the radius,
-- core-shell wires (silica core, gold shell).
+- core-shell wires (silica core, gold shell),
+- near fields of a core-shell wire at its plasmon resonance.
 
 author: P. Wiecha, 12/2026
 """
@@ -145,5 +146,36 @@ ax.set_xlabel("wavelength (nm)")
 ax.set_ylabel("$Q_{ext}$ (E perpendicular)")
 ax.set_title("silica core (r = 50 nm), gold shell, in water")
 ax.legend()
+plt.tight_layout()
+plt.show()
+
+# %%
+# near fields
+# -----------
+# Fields in the plane perpendicular to the axis (xz plane; the wave travels
+# along +z) for the 10 nm gold shell at the peak of its extinction (E
+# perpendicular). Keys carry the polarization: `E_t_par` (incident E along
+# the axis, y), `E_t_perp` (incident E along x). For E perpendicular, the
+# shell plasmon concentrates the field at the poles along x and inside the
+# shell; for E parallel, the metal shell screens the core.
+
+shell_wire = pmd.Cylinder(r_layers=[50.0, 60.0], mat_layers=[1.45, mat_au], mat_env=1.33)
+wl_res = wl0[shell_wire.get_cross_sections(k0)["q_ext_perp"].argmax()]
+x = torch.linspace(-150.0, 150.0, 151)
+X, Z = torch.meshgrid(x, x, indexing="xy")
+r_probe = torch.stack([X.flatten(), torch.zeros_like(X.flatten()), Z.flatten()], dim=-1)
+nf = shell_wire.get_nearfields(2 * torch.pi / wl_res, r_probe)
+
+fig, ax = plt.subplots(1, 2, figsize=(9, 4))
+for a, pol in zip(ax, ["par", "perp"]):
+    intensity = (nf["E_t_" + pol].abs() ** 2).sum(-1).reshape(X.shape)
+    im = a.imshow(intensity, extent=(-150, 150, -150, 150), origin="lower", cmap="magma")
+    for r_l in (50.0, 60.0):
+        a.add_patch(plt.Circle((0, 0), r_l, fill=False, color="w", lw=0.5, ls="--"))
+    a.set_title(f"$|E|^2 / |E_0|^2$, E {'parallel' if pol == 'par' else 'perpendicular'}")
+    a.set_xlabel("x (nm)")
+    a.set_ylabel("z (nm)")
+    plt.colorbar(im, ax=a, shrink=0.8)
+fig.suptitle(f"silica / 10 nm gold shell, wavelength {float(wl_res):.0f} nm")
 plt.tight_layout()
 plt.show()

@@ -62,6 +62,30 @@ Versions up to v0.12 are listed in `changelog.md` only.
    (4e-16); autograd = finite differences at x = 1000. Real-argument J_n, Y_n:
    error / |H_n| ~ 1e-13 (x = 1e3) to 2e-11 (x = 2e4), the x * eps conditioning.
  - Truncation: x + 4 x^(1/3) + 2, at least |m x|, largest of the batch.
+ - near fields of cylinders (F2): `pmd.cylinder.nearfields` and `pmd.Cylinder.get_nearfields`,
+   E and Z0*H (incident, scattered/internal, total) for both polarizations (keys `E_t_par`,
+   `H_s_perp`, ...), shape `(N_part, N_k0, N_pos, 3)`, axis = y, wave along +z; `chunk_size`
+   with activation checkpointing, `n_max` = far-field order + 15, as for spheres. Inside a
+   layer the field is `A [J_n(w)/e^lam_2 + Theta e^(lam_1 - lam_2) H_n(w)/H_n(z1)]` with
+   bounded ratios only; the amplitudes A are carried inwards from value and derivative at
+   each interface (least squares: no loss at nodes of the field). Validation: vs a direct
+   solution of the boundary conditions (scipy) to 1e-13 in all regions (homogeneous,
+   core-shell, metal shell, 3 layers, 1 nm metal film); Maxwell's curl equations by finite
+   differences, continuity of tangential E, H and of eps E_normal (1e-11 to 1e-10, also for a
+   1.2 um Ag shell with fields ~e^-94 inside, a 2 nm metal core in 800 nm Si, x ~ 63);
+   Poynting flux through a circle = C_sca and C_abs of `cross_sections` to 1e-15; gradcheck
+   w.r.t. radii, permittivity and positions; chunks, batches, single precision, GPU.
+ - multilayer recursion without poles: the admittance at the outer surface of a layer is
+   `(Md_2 + u D^H_2) / (M_2 + u)` with J_n, J_n' as mantissa x exp(envelope) from Miller's
+   algorithm (`special.cyl_j_data`), instead of `(D_n(z2) + Qt D^H_n(z2)) / (1 + Qt)`, where
+   D_n and Qt both have poles at the zeros of J_n(z2). Before, a lossless shell with
+   m x exactly at a zero of J_n gave O(1) errors in all orders (eps / distance nearby, e.g.
+   2.5e-8 at a relative distance of 1e-9); now 1e-15. New `special.cyl_j_ratio_n` (order by
+   order, a zero of J_k affects order k only) and `special.cyl_h_ratio_n` (upward product,
+   H_n has no zeros for Im z >= 0); `cyl_jh_ratio_n` is built from them. At x ~ 1000 the
+   coefficients change by ~3e-13 (the x * eps level of both methods).
+ - no denormal numbers in the Miller recurrences (orders 1e154 below order 0 are set to 0;
+   exponent differences are clamped at ~1e-290): denormals slowed CPU evaluations by up to 3x.
  - Validation (`tests/test_cylinder.py`, 21 tests): coefficients vs scipy (complex
    Bessel functions) to 1e-12 for dielectric, absorbing, metal (in a medium), large
    (x ~ 50) and thin cylinders; one case vs mpmath to 1e-15; cross widths vs

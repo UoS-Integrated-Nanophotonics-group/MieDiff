@@ -1,6 +1,6 @@
 ---
 name: pymiediff
-description: Use when asked to compute light scattering by spherical particles or infinitely long cylinders (wires, fibers) with Mie theory - homogeneous spheres, core-shell or multilayer nanoparticles, homogeneous or core-shell / multilayer cylinders, scattering / extinction / absorption spectra and cross sections, multipole (dipole, quadrupole) decomposition, angular scattering patterns, near fields inside and around a sphere, Mie coefficients; gradients of any of these (inverse design / optimization of particle radii or materials); or whenever the user mentions pymiediff.
+description: Use when asked to compute light scattering by spherical particles or infinitely long cylinders (wires, fibers) with Mie theory - homogeneous spheres, core-shell or multilayer nanoparticles, homogeneous or core-shell / multilayer cylinders, scattering / extinction / absorption spectra and cross sections, multipole (dipole, quadrupole) decomposition, angular scattering patterns, near fields inside and around a sphere or cylinder, Mie coefficients; gradients of any of these (inverse design / optimization of particle radii or materials); or whenever the user mentions pymiediff.
 ---
 
 # pymiediff
@@ -48,7 +48,8 @@ source.
 - Cylinders (`pmd.Cylinder`, topic `cylinders`): layers as for spheres (cumulative
   radii), cross sections are per unit
   length, efficiencies relative to the diameter 2r, two polarizations (`_par`: E
-  along the axis, `_perp`), orders start at n = 0.
+  along the axis, `_perp`), orders start at n = 0. Near fields: axis = y, wave
+  along +z, keys `E_t_par`, `H_t_perp`, ...
 - Several particles, substrates: convert to torchgdm models (topic `torchgdm`); do
   not superpose single-particle Mie fields.
 

@@ -1512,6 +1512,29 @@ def vsh_pena(
 _EULER_GAMMA = 0.5772156649015329
 
 
+def _exp_small(x):
+    """``exp(x)`` with ``x`` clamped from below, so that no denormal number is produced.
+
+    Values below ``~ finfo.tiny * e^40`` (1e-290 in double, 4e-21 in single
+    precision) are negligible wherever this is used (ratios of Bessel
+    functions that multiply bounded terms), but denormals slow down every
+    later CPU operation on them by orders of magnitude. Zero gradient where
+    clamped.
+    """
+    lo = math.log(torch.finfo(x.dtype).tiny) + 40.0
+    return torch.exp(torch.clamp(x, min=lo))
+
+
+def _miller_rescale(vals, counts, count_final, big):
+    """Bring Miller values to the common scale; drop orders ``>= big^3`` below (no denormals)."""
+    out = []
+    for v, c in zip(vals, counts):
+        k = count_final - c
+        fac = torch.where(k >= 3, 0.0, torch.pow(big, -torch.clamp(k, max=2.0)))
+        out.append(v * fac)
+    return out
+
+
 def _cyl_turning_order(x):
     """Start order of downward recurrences beyond the turning point ``n ~ |x|``."""
     x_abs = x.detach().abs()
@@ -1591,9 +1614,7 @@ def bessel_jy_real(n_max: int, x: torch.Tensor):
         j_next, j_curr = j_curr, j_prev
     # common scale: the one of order 0 (the last, largest count)
     k_final = scale_count
-    p = [
-        v * torch.pow(torch.full_like(x, big), -(k_final - c)) for v, c in zip(vals, counts)
-    ]
+    p = _miller_rescale(vals, counts, k_final, torch.full_like(x, big))
     norm = p[0] + 2.0 * torch.stack(p[2::2], dim=0).sum(dim=0)
     J = [p_n / norm for p_n in p]
 
@@ -1661,14 +1682,24 @@ _CYL_SERIES_RADIUS = 2.0  # |z| below: Neumann series for H_0, above: Steed's CF
 _CYL_CF_DEPTH = 60  # continued fraction depth, converged to ~1e-15 for |z| >= 2
 
 
-def _miller_j_complex_scaled(z, n_start):
+def _miller_j_complex(z, n_start):
     """Miller's algorithm for complex ``z``, values scaled by ``exp(i s z)``.
 
     ``s = sign(Im z)`` (+1 for real ``z``), so that ``|exp(i s z)| =
     exp(-|Im z|)`` and the scaled values are O(1). Normalisation with the
     Jacobi-Anger sum ``exp(-i s z) = J_0 + 2 sum_n (-i s)^n J_n``, which
-    has no cancellation for real, imaginary and any complex ``z``. Returns the
-    list ``[J_n(z) exp(i s z) for n = 0..n_start]`` and ``s``.
+    has no cancellation for real, imaginary and any complex ``z``.
+
+    Returns a dict with
+
+    - ``p``: list of ``J_n(z) exp(i s z)``, ``n = 0..n_start`` (high orders
+      may underflow to 0);
+    - ``mant``, ``lam``: lists with ``J_n(z) = mant_n exp(lam_n)`` for every
+      order, without underflow: ``lam_n`` is real (the envelope, piecewise
+      constant in ``n``, ``|Im z|`` plus the rescaling exponent of the
+      recurrence) and ``mant_n`` is moderate, so that ratios of ``J_n`` of
+      two arguments are formed order by order;
+    - ``s``.
     """
     dtype_r = z.real.dtype
     big = torch.finfo(dtype_r).max ** 0.25
@@ -1688,17 +1719,35 @@ def _miller_j_complex_scaled(z, n_start):
         vals[n - 1], counts[n - 1] = j_prev, count
         j_next, j_curr = j_curr, j_prev
     big_t = torch.full_like(s, big)
-    p = [v * torch.pow(big_t, -(count - c)) for v, c in zip(vals, counts)]
+    p = _miller_rescale(vals, counts, count, big_t)
     minus_i_s = torch.complex(torch.zeros_like(s), -s)
     norm = p[0]
     phase = torch.ones_like(z)
     for n in range(1, n_start + 1):
         phase = phase * minus_i_s
         norm = norm + 2.0 * phase * p[n]
-    return [p_n / norm for p_n in p], s
+    # J_n = vals_n / norm * big^(c_n - c_final) * exp(-i s Re z) * exp(|Im z|)
+    phase_re = torch.exp(torch.complex(torch.zeros_like(s), -s * z.real))
+    abs_im = s * z.imag
+    log_big = math.log(big)
+    tiny = torch.finfo(dtype_r).tiny ** 0.5
+    mant, lam = [], []
+    for v, c in zip(vals, counts):
+        m_n = v / norm * phase_re
+        # detached shift: |mant| ~ 1 (smaller only near zeros of J_n), lam = log|J_n|
+        shift = torch.log(torch.clamp(m_n.detach().abs(), min=tiny))
+        mant.append(m_n * torch.exp(-shift))
+        lam.append((c - count) * log_big + abs_im + shift)
+    return dict(p=[p_n / norm for p_n in p], mant=mant, lam=lam, s=s)
 
 
-def _cyl_jh0_complex(z, n_add=20):
+def _miller_j_complex_scaled(z, n_start):
+    """``[J_n(z) exp(i s z) for n = 0..n_start]`` and ``s``, see :func:`_miller_j_complex`."""
+    res = _miller_j_complex(z, n_start)
+    return res["p"], res["s"]
+
+
+def _cyl_jh0_complex(z, n_add=20, miller=None):
     """Scaled ``J_0``, ``J_1`` and ``D^H_0 = H_0'/H_0`` of complex ``z``.
 
     Returns ``J0s, J1s, DH0, s`` with ``J_ns = J_n(z) exp(i s z)``,
@@ -1707,9 +1756,12 @@ def _cyl_jh0_complex(z, n_add=20):
     Neumann series of ``Y_0``, ``Y_1`` below (where ``|Im z| < 2`` keeps the
     cancellation in ``J + i Y`` harmless).
     """
-    n_start = _cyl_turning_order(z) + int(n_add)
-    n_start += n_start % 2
-    p, s = _miller_j_complex_scaled(z, n_start)
+    if miller is None:
+        n_start = _cyl_turning_order(z) + int(n_add)
+        n_start += n_start % 2
+        miller = _miller_j_complex(z, n_start)
+    p, s = miller["p"], miller["s"]
+    n_start = len(p) - 1
 
     small = z.detach().abs() < _CYL_SERIES_RADIUS
     one = torch.ones((), dtype=z.dtype, device=z.device)
@@ -1772,20 +1824,141 @@ def cyl_DH_n(n_max: int, z: torch.Tensor, DH0=None):
     return torch.stack(D, dim=0)
 
 
+def _cyl_miller_start(n_max, *zs):
+    """Start order of Miller's recurrence for accurate ``J_n``, ``n <= n_max + 1``."""
+    z_abs = max(float(z.detach().abs().max()) if z.numel() else 0.0 for z in zs)
+    n_start = max(
+        int(n_max) + 21 + int(math.ceil(4.0 * z_abs ** (1.0 / 3.0))),
+        max(_cyl_turning_order(z) for z in zs) + 20,
+    )
+    return n_start + n_start % 2
+
+
+def cyl_j_data(n_max: int, z: torch.Tensor):
+    """``J_n``, ``J_n'`` (mantissa and exponent) and ``D^H_n`` of complex ``z``, one Miller run.
+
+    Returns a dict with ``M``, ``Md``, ``lam`` (``J_n(z) = M_n exp(lam_n)``,
+    ``J_n'(z) = Md_n exp(lam_n)``, ``lam`` real, ``|M_n| <= ~1``), ``DH``
+    (:func:`cyl_DH_n`) and ``jh0`` (:func:`_cyl_jh0_complex`), each order
+    axis of length ``n_max + 1``. The exponents make ratios of ``J_n`` and
+    ``J_n'`` at two arguments free of over- and underflow and of poles
+    (``D_n = J_n'/J_n`` is never formed).
+    """
+    n_max = int(n_max)
+    miller = _miller_j_complex(z, _cyl_miller_start(n_max, z))
+    mant = torch.stack(miller["mant"][: n_max + 2], dim=0)
+    lam = torch.stack(miller["lam"][: n_max + 2], dim=0)
+    n = torch.arange(1, n_max + 1, device=z.device, dtype=z.real.dtype)
+    n = n.view((-1,) + (1,) * z.ndim)
+    # J_n' = J_{n-1} - (n/z) J_n, J_0' = -J_1, in units of exp(lam_n)
+    up = mant[:n_max] * _exp_small(lam[:n_max] - lam[1 : n_max + 1])
+    Md = torch.cat(
+        [-mant[1:2] * _exp_small(lam[1:2] - lam[0:1]), up - (n / z) * mant[1 : n_max + 1]],
+        dim=0,
+    )
+    jh0 = _cyl_jh0_complex(z, miller=miller)
+    return dict(
+        M=mant[: n_max + 1],
+        Md=Md,
+        lam=lam[: n_max + 1],
+        DH=cyl_DH_n(n_max, z, DH0=jh0[2]),
+        jh0=jh0,
+        z=z,
+    )
+
+
+def cyl_j_ratio_n(n_max: int, z1: torch.Tensor, z2: torch.Tensor, derivative: bool = False):
+    """Ratio ``J_n(z1) / J_n(z2)`` (and ``J_n'(z1) / J_n(z2)``), orders ``0..n_max``.
+
+    Each order is formed separately from Miller's algorithm (mantissa and
+    exponent of ``J_n``, :func:`cyl_j_data`), so a zero of ``J_k`` at one
+    argument affects order ``k`` only, unlike a product of order-to-order
+    ratios. Complex ``z1``, ``z2`` of broadcastable shapes; pure torch.
+
+    Parameters
+    ----------
+    n_max : int
+        Maximum order.
+    z1, z2 : torch.Tensor
+        Complex arguments.
+    derivative : bool, default=False
+        Also return ``J_n'(z1) / J_n(z2)``.
+
+    Returns
+    -------
+    torch.Tensor or tuple of torch.Tensor
+        Shape ``(n_max + 1, *broadcast(z1, z2).shape)``.
+    """
+    d1, d2 = cyl_j_data(n_max, z1), cyl_j_data(n_max, z2)
+    scale = _exp_small(d1["lam"] - d2["lam"]) / d2["M"]
+    if not derivative:
+        return d1["M"] * scale
+    return d1["M"] * scale, d1["Md"] * scale
+
+
+def _cyl_inv_h0(jh0, z):
+    """``1 / H_0(z) = pi z exp(-i s z) (D^H_0 J0s + J1s) / (2i)``, without ``exp(-i s z)``.
+
+    Returns the prefactor ``z (D^H_0 J0s + J1s)`` (the common ``pi / 2i``
+    cancels in ratios) from the output of :func:`_cyl_jh0_complex`.
+    """
+    J0s, J1s, DH0, _ = jh0
+    return z * (DH0 * J0s + J1s)
+
+
+def cyl_h_ratio_n(n_max: int, z1: torch.Tensor, z2: torch.Tensor, DH_1=None, DH_2=None, jh0_1=None, jh0_2=None):
+    """Ratio ``H_n(z1) / H_n(z2)`` of Hankel functions ``H^(1)_n``, orders ``0..n_max``.
+
+    ``H_0`` from the Wronskian (:func:`_cyl_inv_h0`), then the upward product
+    of ``H_n / H_{n-1} = (n - 1 - z D^H_{n-1}) / z``; ``H_n`` has no zeros for
+    ``Im z >= 0``, so the product is safe. Bounded (no overflow) for
+    ``|z1| >= |z2|`` along one ray, e.g. ``z1`` outside ``z2`` in one layer.
+
+    Parameters
+    ----------
+    n_max : int
+        Maximum order.
+    z1, z2 : torch.Tensor
+        Complex arguments of broadcastable shapes.
+    DH_1, DH_2 : torch.Tensor, optional
+        Precomputed :func:`cyl_DH_n` of ``z1``, ``z2``.
+    jh0_1, jh0_2 : tuple, optional
+        Precomputed :func:`_cyl_jh0_complex` of ``z1``, ``z2``.
+
+    Returns
+    -------
+    torch.Tensor
+        Shape ``(n_max + 1, *broadcast(z1, z2).shape)``.
+    """
+    n_max = int(n_max)
+    jh0_1 = _cyl_jh0_complex(z1) if jh0_1 is None else jh0_1
+    jh0_2 = _cyl_jh0_complex(z2) if jh0_2 is None else jh0_2
+    s1, s2 = jh0_1[3], jh0_2[3]
+    # H_0(z1) / H_0(z2) = [1/H_0(z2)] / [1/H_0(z1)]
+    P0 = (_cyl_inv_h0(jh0_2, z2) / _cyl_inv_h0(jh0_1, z1)) * torch.exp(
+        1j * (s1 * z1 - s2 * z2)
+    )
+    if n_max == 0:
+        return P0.unsqueeze(0)
+    DH_1 = cyl_DH_n(n_max, z1, DH0=jh0_1[2]) if DH_1 is None else DH_1
+    DH_2 = cyl_DH_n(n_max, z2, DH0=jh0_2[2]) if DH_2 is None else DH_2
+    n = torch.arange(1, n_max + 1, device=P0.device, dtype=P0.real.dtype)
+    n = n.view((-1,) + (1,) * P0.ndim)
+    steps = (z2 / z1) * (n - 1 - z1 * DH_1[:-1]) / (n - 1 - z2 * DH_2[:-1])
+    return torch.cat([P0.unsqueeze(0), P0.unsqueeze(0) * torch.cumprod(steps, dim=0)], dim=0)
+
+
 def cyl_jh_ratio_n(n_max: int, z1: torch.Tensor, z2: torch.Tensor):
     """Ratio ``R_n = [J_n(z1) / H_n(z1)] / [J_n(z2) / H_n(z2)]``, ``H = H^(1)``.
 
-    The building block of the layer recursion for multilayer cylinders (the
-    analogue of Peña and Pal's ``Q_n`` for spheres). ``J_n / H_n`` itself
-    over- and underflows (exponentially in ``Im z`` and in ``n``); the ratio
-    of two arguments of one layer does not. ``R_0`` from scaled ``J_0``,
-    ``J_1`` (Miller) and ``1/H_0 = pi z (D^H_0 J_0 + J_1) / (2i)`` (Wronskian),
-    then the upward recurrence
-
-    ``R_n = R_{n-1} (z1/z2)^2 [(z2 D_n(z2) + n)(n-1 - z2 D^H_{n-1}(z2))]
-    / [(z1 D_n(z1) + n)(n-1 - z1 D^H_{n-1}(z1))]``
-
-    with ``D_n = J_n'/J_n`` (:func:`cyl_D1_n`) and ``D^H_n`` (:func:`cyl_DH_n`).
+    ``J_n / H_n`` itself over- and underflows (exponentially in ``Im z`` and
+    in ``n``); the ratio of two arguments of one layer does not.
+    ``R_n = [J_n(z1) / J_n(z2)] [H_n(z2) / H_n(z1)]``, with
+    :func:`cyl_j_ratio_n` (order by order from Miller's algorithm: a zero of
+    ``J_k(z2)`` of a lossless layer affects order ``k`` only) and
+    :func:`cyl_h_ratio_n`. The layer recursion of
+    :mod:`pymiediff.cylinder` uses the same building blocks
+    (:func:`cyl_j_data`) in a form without poles.
 
     Parameters
     ----------
@@ -1798,30 +1971,17 @@ def cyl_jh_ratio_n(n_max: int, z1: torch.Tensor, z2: torch.Tensor):
     Returns
     -------
     R, D1_z1, D1_z2, DH_z1, DH_z2 : torch.Tensor
-        The ratio and the log-derivatives used, each of shape
-        ``(n_max + 1, *z1.shape)``.
+        The ratio and the log-derivatives ``D_n = J_n'/J_n``
+        (:func:`cyl_D1_n`) and ``D^H_n = H_n'/H_n`` (:func:`cyl_DH_n`), each of
+        shape ``(n_max + 1, *z1.shape)``.
     """
     n_max = int(n_max)
-    J0_1, J1_1, DH0_1, s1 = _cyl_jh0_complex(z1)
-    J0_2, J1_2, DH0_2, s2 = _cyl_jh0_complex(z2)
-    # J_0/H_0 = pi z exp(-2 i s z) J0s (DH0 J0s + J1s) / (2i); the 2i cancels
-    T1 = z1 * J0_1 * (DH0_1 * J0_1 + J1_1)
-    T2 = z2 * J0_2 * (DH0_2 * J0_2 + J1_2)
-    R0 = (T1 / T2) * torch.exp(-2j * (s1 * z1 - s2 * z2))
-
-    D1_1 = cyl_D1_n(n_max, z1)
-    D1_2 = cyl_D1_n(n_max, z2)
-    DH_1 = cyl_DH_n(n_max, z1, DH0=DH0_1)
-    DH_2 = cyl_DH_n(n_max, z2, DH0=DH0_2)
-    if n_max == 0:
-        return R0.unsqueeze(0), D1_1, D1_2, DH_1, DH_2
-    n = torch.arange(1, n_max + 1, device=z1.device, dtype=z1.real.dtype)
-    n = n.view((-1,) + (1,) * z1.ndim)
-    num = (z2 * D1_2[1:] + n) * (n - 1 - z2 * DH_2[:-1])
-    den = (z1 * D1_1[1:] + n) * (n - 1 - z1 * DH_1[:-1])
-    steps = (z1 / z2) ** 2 * num / den
-    R = torch.cat([R0.unsqueeze(0), R0.unsqueeze(0) * torch.cumprod(steps, dim=0)], dim=0)
-    return R, D1_1, D1_2, DH_1, DH_2
+    d1, d2 = cyl_j_data(n_max, z1), cyl_j_data(n_max, z2)
+    PJ = d1["M"] / d2["M"] * _exp_small(d1["lam"] - d2["lam"])
+    PH = cyl_h_ratio_n(
+        n_max, z2, z1, DH_1=d2["DH"], DH_2=d1["DH"], jh0_1=d2["jh0"], jh0_2=d1["jh0"]
+    )
+    return PJ * PH, cyl_D1_n(n_max, z1), cyl_D1_n(n_max, z2), d1["DH"], d2["DH"]
 
 
 if __name__ == "__main__":

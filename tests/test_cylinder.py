@@ -7,7 +7,9 @@ import torch
 
 import pymiediff as pmd
 from pymiediff import cylinder as cyl
-from pymiediff.special import bessel_jy_real, cyl_D1_n, cyl_DH_n, cyl_jh_ratio_n
+from pymiediff.special import (
+    bessel_jy_real, cyl_D1_n, cyl_DH_n, cyl_h_ratio_n, cyl_j_ratio_n, cyl_jh_ratio_n,
+)
 
 F64 = dict(dtype=torch.float64)
 C128 = dict(dtype=torch.complex128)
@@ -207,8 +209,8 @@ def test_cylinder_class():
     assert "multilayer" in repr(pmd.Cylinder(r_layers=[50.0, 80.0], mat_layers=[3.5, 1.5]))
     with pytest.raises(ValueError):
         cyl.cross_sections(k0, [80.0, 50.0], [4.0, 2.0])  # radii must increase
-    with pytest.raises(NotImplementedError):
-        c.get_nearfields(k0, torch.zeros(1, 3))
+    nf = c.get_nearfields(k0, torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 200.0]]))
+    assert nf["E_t_par"].shape == (k0.shape[0], 2, 3)
     with pytest.raises(ValueError):
         cyl.cross_sections(k0, [50.0], [4.0], 1.0 + 0.1j)
 
@@ -418,3 +420,255 @@ def test_multilayer_cuda():
     cpu = cyl.cross_sections(k0, r, eps, 1.44)
     gpu = cyl.cross_sections(k0.cuda(), r.cuda(), eps.cuda(), 1.44)
     torch.testing.assert_close(gpu["q_sca"].cpu(), cpu["q_sca"])
+
+
+def test_j_and_h_ratios_vs_scipy():
+    """Order-by-order J ratios (Miller), H ratios (upward product); zeros of J_n stay local."""
+    rng = np.random.default_rng(2)
+    m = rng.uniform(1.2, 4, 150) + 1j * np.concatenate(
+        [np.zeros(50), rng.uniform(0, 0.3, 50), rng.uniform(0.3, 5, 50)]
+    )
+    x2 = rng.uniform(0.05, 25, 150)
+    z1, z2 = m * x2 * rng.uniform(0.05, 0.99, 150), m * x2
+    PJ, PJd = cyl_j_ratio_n(30, torch.tensor(z1), torch.tensor(z2), derivative=True)
+    PH = cyl_h_ratio_n(30, torch.tensor(z2), torch.tensor(z1))
+    for n in (0, 1, 7, 30):
+        # relative to |J_n(z2)| / max|J, Y|(z2): near-zeros of J_n(z2) amplify the error
+        cond = np.hypot(np.abs(sp.jv(n, z2)), np.abs(sp.yv(n, z2))) / np.abs(sp.jv(n, z2))
+        ref = sp.jv(n, z1) / sp.jv(n, z2)
+        assert np.max(np.abs(PJ[n].numpy() / ref - 1) / cond) < 1e-12
+        ref = sp.jvp(n, z1) / sp.jv(n, z2)
+        assert np.max(np.abs(PJd[n].numpy() / ref - 1) / cond) < 1e-12
+        ref = sp.hankel1(n, z2) / sp.hankel1(n, z1)
+        np.testing.assert_allclose(PH[n].numpy(), ref, rtol=1e-12)
+    zeros = [2.404825557695773, 3.831705970207512, 5.135622301840683]  # J_0, J_1, J_2
+    z2 = torch.tensor(zeros, **C128)
+    PJ = cyl_j_ratio_n(5, 0.6 * z2, z2)
+    for i, z in enumerate(zeros):
+        for n in range(6):
+            if n != i:
+                ref = sp.jv(n, 0.6 * z) / sp.jv(n, z)
+                np.testing.assert_allclose(PJ[n, i].item(), ref, rtol=1e-13)
+
+
+@pytest.mark.parametrize("zero", [2.404825557695773, 3.831705970207512])
+@pytest.mark.parametrize("n_shell", [1.5, 2.0 + 1e-3j])
+def test_multilayer_at_bessel_zero(zero, n_shell):
+    """m x of a lossless shell exactly at a zero of J_n: no pole in the recursion (was O(1) error)."""
+    wl = 600.0
+    k0 = 2 * np.pi / wl
+    r2 = zero / (k0 * np.real(n_shell))
+    radii, n_layers = [0.6 * r2, r2], [3.5 + 0.01j, n_shell]
+    mc = _ml(k0, radii, n_layers, 1.0)
+    for n in range(int(mc["n_max"]) + 1):
+        b_ref = _ref_multilayer(n, k0, radii, n_layers, 1.0, "par", SCIPY_LIB)
+        a_ref = _ref_multilayer(n, k0, radii, n_layers, 1.0, "perp", SCIPY_LIB)
+        assert abs(mc["b_n"][n, 0, 0].item() - b_ref) < 1e-13
+        assert abs(mc["a_n"][n, 0, 0].item() - a_ref) < 1e-13
+
+
+# =============================================================================
+# near fields
+# =============================================================================
+def _ref_nearfields(pos, k0, radii, n_layers, n_env, pol):
+    """Total E and Z0*H (Cartesian) from the full linear system per order (J, Y basis), scipy."""
+    L = len(radii)
+    rho, phi = np.hypot(pos[:, 0], pos[:, 2]), np.arctan2(pos[:, 0], pos[:, 2])
+    reg = np.searchsorted(np.array(radii), rho, side="left")
+    n_reg = np.array(list(n_layers) + [n_env])[reg]
+    w = k0 * n_reg * rho
+    w_fac = (lambda nl: nl) if pol == "par" else (lambda nl: 1 / nl)
+    n_max = int(cyl.mie_coefficients(
+        torch.tensor([k0], **F64), torch.tensor(radii, **F64),
+        torch.tensor(np.array(n_layers) ** 2, **C128), n_env**2)["n_max"]) + 15
+    s_f = s_r = s_d = 0
+    for n in range(n_max + 1):
+        M = np.zeros((2 * L, 2 * L), complex)
+        rhs = np.zeros(2 * L, complex)
+        for i in range(L):
+            for side, (nl, sign) in enumerate(((n_layers[i], 1), (n_layers[i + 1] if i < L - 1 else None, -1))):
+                if nl is None:
+                    z = k0 * n_env * radii[i]
+                    M[2 * i, 2 * L - 1] += sp.hankel1(n, z)
+                    M[2 * i + 1, 2 * L - 1] += w_fac(n_env) * sp.h1vp(n, z)
+                    rhs[2 * i], rhs[2 * i + 1] = sp.jv(n, z), w_fac(n_env) * sp.jvp(n, z)
+                    continue
+                z = k0 * nl * radii[i]
+                lay = i + side
+                cols = [0] if lay == 0 else [2 * lay - 1, 2 * lay]
+                fns = [(sp.jv, sp.jvp)] if lay == 0 else [(sp.jv, sp.jvp), (sp.yv, sp.yvp)]
+                for c, (f, fp) in zip(cols, fns):
+                    M[2 * i, c] += sign * f(n, z)
+                    M[2 * i + 1, c] += sign * w_fac(nl) * fp(n, z)
+        sol = np.linalg.solve(M, rhs)
+        f = np.zeros(len(rho), complex)
+        fd = np.zeros(len(rho), complex)
+        for q in range(len(rho)):
+            l = reg[q]
+            if l == L:
+                f[q] = sp.jv(n, w[q]) - sol[-1] * sp.hankel1(n, w[q])
+                fd[q] = sp.jvp(n, w[q]) - sol[-1] * sp.h1vp(n, w[q])
+            elif l == 0:
+                f[q], fd[q] = sol[0] * sp.jv(n, w[q]), sol[0] * sp.jvp(n, w[q])
+            else:
+                cj, cy = sol[2 * l - 1], sol[2 * l]
+                f[q] = cj * sp.jv(n, w[q]) + cy * sp.yv(n, w[q])
+                fd[q] = cj * sp.jvp(n, w[q]) + cy * sp.yvp(n, w[q])
+        c = (1.0 if n == 0 else 2.0) * 1j**n
+        s_f = s_f + c * f * np.cos(n * phi)
+        s_r = s_r + c * n * f * np.sin(n * phi)
+        s_d = s_d + c * fd * np.cos(n * phi)
+    zero = np.zeros_like(s_f)
+    if pol == "par":  # E_y; Z0 H_rho = (i n / w) sum n f sin, Z0 H_phi = i n sum f' cos
+        E = (zero, s_f, zero)
+        H = (1j * n_reg / w * s_r, zero, 1j * n_reg * s_d)
+    else:  # Z0 H_y = n_env sum f cos; E = i curl(Z0 H) / (k0 eps)
+        H = (zero, n_env * s_f, zero)
+        E = (-1j * n_env / (n_reg * w) * s_r, zero, -1j * n_env / n_reg * s_d)
+    sn, cs = np.sin(phi), np.cos(phi)
+    cart = lambda v: np.stack([v[0] * sn + v[2] * cs, v[1], v[0] * cs - v[2] * sn], -1)
+    return cart(E), cart(H)
+
+
+NF_CASES = [
+    ([80.0], [3.5 + 0.05j], 1.0, 600.0),
+    ([60.0, 100.0], [3.5 + 0.1j, 1.45], 1.33, 600.0),
+    ([50.0, 70.0], [1.5, 0.3 + 3.0j], 1.0, 550.0),
+    ([40.0, 90.0, 150.0], [0.2 + 3.5j, 1.5, 4.0 + 0.1j], 1.0, 700.0),
+    ([100.0, 101.0, 160.0], [3.5, 0.2 + 3.5j, 1.45], 1.0, 600.0),  # 1 nm metal film
+]
+
+
+def _nf(radii, n_layers, n_env, wl, pos, **kw):
+    return cyl.nearfields(
+        torch.tensor([2 * np.pi / wl], **F64), torch.tensor(pos, **F64),
+        torch.tensor(radii, **F64), torch.tensor(np.array(n_layers) ** 2, **C128), n_env**2, **kw,
+    )
+
+
+@pytest.mark.parametrize("radii, n_layers, n_env, wl", NF_CASES)
+def test_nearfields_vs_linear_system(radii, n_layers, n_env, wl):
+    rng = np.random.default_rng(4)
+    R = radii[-1]
+    rr = np.concatenate([rng.uniform(1e-3, 1.6 * R, 40), np.array(radii) * (1 - 1e-9),
+                         np.array(radii) * (1 + 1e-9)])
+    ph = rng.uniform(-np.pi, np.pi, len(rr))
+    pos = np.stack([rr * np.sin(ph), rng.uniform(-5, 5, len(rr)), rr * np.cos(ph)], -1)
+    f = _nf(radii, n_layers, n_env, wl, pos)
+    for pol in ("par", "perp"):
+        E, H = _ref_nearfields(pos, 2 * np.pi / wl, radii, n_layers, n_env, pol)
+        np.testing.assert_allclose(f["E_t_" + pol][0, 0].numpy(), E, rtol=0, atol=1e-12 * np.abs(E).max())
+        np.testing.assert_allclose(f["H_t_" + pol][0, 0].numpy(), H, rtol=0, atol=1e-12 * np.abs(H).max())
+        # incident + scattered outside, internal field = E_s inside
+        inside = rr <= R
+        Es, Ei = f["E_s_" + pol][0, 0].numpy(), f["E_i_" + pol][0, 0].numpy()
+        np.testing.assert_allclose(Es[inside], E[inside], rtol=0, atol=1e-12 * np.abs(E).max())
+        np.testing.assert_allclose((Es + Ei)[~inside], E[~inside], rtol=0, atol=1e-12 * np.abs(E).max())
+
+
+@pytest.mark.parametrize(
+    "radii, n_layers, n_env, wl",
+    [
+        ([60.0, 100.0], [3.5 + 0.1j, 1.45], 1.33, 600.0),
+        ([300.0, 1500.0], [1.5, 0.05 + 4.0j], 1.0, 400.0),  # thick Ag-like shell, Im z ~ 94
+        ([2.0, 800.0], [0.3 + 3j, 3.5], 1.0, 500.0),  # tiny metal core in thick Si
+        ([3000.0, 5000.0], [3.9 + 0.02j, 1.45], 1.0, 500.0),  # x ~ 63
+    ],
+)
+def test_nearfields_maxwell_interfaces_and_flux(radii, n_layers, n_env, wl):
+    """Independent of the series: curl equations, interface conditions, Poynting flux = cross sections."""
+    k0 = 2 * np.pi / wl
+    R = radii[-1]
+    rng = np.random.default_rng(5)
+    # Maxwell: curl E = i k0 (Z0 H), curl (Z0 H) = -i k0 eps E, by central differences
+    rr = rng.uniform(0.05 * R, 1.8 * R, 30)
+    rr = rr[np.min(np.abs(rr[:, None] - np.array(radii)[None]), 1) > 0.02 * R]
+    ph = rng.uniform(-np.pi, np.pi, len(rr))
+    p0 = np.stack([rr * np.sin(ph), 0 * rr, rr * np.cos(ph)], -1)
+    eps = np.array(list(np.array(n_layers) ** 2) + [n_env**2])[np.searchsorted(np.array(radii), rr)]
+    h = 1e-3
+    sh = {key: _nf(radii, n_layers, n_env, wl, p0 + d) for key, d in
+          (("x+", [h, 0, 0]), ("x-", [-h, 0, 0]), ("z+", [0, 0, h]), ("z-", [0, 0, -h]), ("0", [0, 0, 0]))}
+    for pol in ("par", "perp"):
+        for a, b, fac in (("E_t_", "H_t_", 1j * k0), ("H_t_", "E_t_", -1j * k0 * eps[:, None])):
+            F = {key: v[a + pol][0, 0].numpy() for key, v in sh.items()}
+            dx, dz = (F["x+"] - F["x-"]) / (2 * h), (F["z+"] - F["z-"]) / (2 * h)
+            curl = np.stack([-dz[:, 1], dz[:, 0] - dx[:, 2], dx[:, 1]], -1)
+            rhs = fac * sh["0"][b + pol][0, 0].numpy()
+            assert np.abs(curl - rhs).max() < 1e-7 * np.abs(rhs).max()
+    # interfaces: tangential E, all of H (mu = 1) and eps E_normal continuous
+    phs = np.linspace(-np.pi, np.pi, 9)
+    rhat = np.stack([np.sin(phs), 0 * phs, np.cos(phs)], -1)
+    for i, ri in enumerate(radii):
+        fi = _nf(radii, n_layers, n_env, wl, ri * (1 - 1e-12) * rhat)
+        fo = _nf(radii, n_layers, n_env, wl, ri * (1 + 1e-12) * rhat)
+        e_in, e_out = n_layers[i] ** 2, (n_layers[i + 1] ** 2 if i + 1 < len(radii) else n_env**2)
+        for pol in ("par", "perp"):
+            Ei, Eo = fi["E_t_" + pol][0, 0].numpy(), fo["E_t_" + pol][0, 0].numpy()
+            Hi, Ho = fi["H_t_" + pol][0, 0].numpy(), fo["H_t_" + pol][0, 0].numpy()
+            sc = max(np.abs(Ei).max(), np.abs(Eo).max())
+            tan = lambda V: V - (V * rhat).sum(-1, keepdims=True) * rhat
+            assert np.abs(tan(Ei) - tan(Eo)).max() < 1e-8 * sc
+            assert np.abs(Hi - Ho).max() < 1e-8 * np.abs(Ho).max()
+            assert np.abs(e_in * (Ei * rhat).sum(-1) - e_out * (Eo * rhat).sum(-1)).max() < 1e-8 * abs(e_out) * sc
+    # Poynting flux through a circle: scattering and absorption per unit length
+    phs = np.linspace(0, 2 * np.pi, 720, endpoint=False)
+    rhat = np.stack([np.sin(phs), 0 * phs, np.cos(phs)], -1)
+    rho0 = 1.5 * R
+    fc = _nf(radii, n_layers, n_env, wl, rho0 * rhat)
+    cs = cyl.cross_sections(torch.tensor([k0], **F64), torch.tensor(radii, **F64),
+                            torch.tensor(np.array(n_layers) ** 2, **C128), n_env**2)
+
+    def flux(E, H):
+        return (np.real(np.cross(E, np.conj(H))) * rhat).sum(-1).mean() * 2 * np.pi * rho0 / n_env
+
+    for pol in ("par", "perp"):
+        g = lambda key: fc[key + "_" + pol][0, 0].numpy()
+        c_ext = float(cs["cs_ext_" + pol])
+        assert abs(flux(g("E_s"), g("H_s")) - float(cs["cs_sca_" + pol])) < 1e-12 * c_ext
+        assert abs(-flux(g("E_t"), g("H_t")) - float(cs["cs_abs_" + pol])) < 1e-12 * c_ext
+
+
+def test_nearfields_gradcheck_chunks_batch_precision():
+    k0 = 2 * torch.pi / torch.tensor([550.0, 700.0], **F64)
+    pos = torch.tensor([[10.0, 0, 5.0], [40.0, 1, -50.0], [-70.0, 0, 30.0], [0.0, 0, 140.0]], **F64)
+
+    def q(r_core, r_out, eps_re, pos):
+        r = torch.stack([r_core, r_out])
+        eps = torch.stack([eps_re + 0.3j, torch.tensor(1.45**2 + 0j)])
+        f = cyl.nearfields(k0, pos, r, eps)
+        return torch.cat([(f["E_t_par"].abs() ** 2).sum(-1).flatten(),
+                          (f["H_t_perp"].abs() ** 2).sum(-1).flatten()])
+
+    args = (torch.tensor(50.0, **F64, requires_grad=True), torch.tensor(80.0, **F64, requires_grad=True),
+            torch.tensor(9.0, **F64, requires_grad=True), pos.clone().requires_grad_())
+    assert torch.autograd.gradcheck(q, args, eps=1e-6, atol=1e-6, rtol=1e-5)
+
+    r = torch.tensor([[50.0, 80.0], [30.0, 120.0]], **F64, requires_grad=True)
+    eps = torch.tensor([9 + 0.3j, 1.45**2])
+    P = torch.randn(60, 3, generator=torch.Generator().manual_seed(0), **F64) * 100
+    full = cyl.nearfields(k0, P, r, eps)
+    chunked = cyl.nearfields(k0, P, r, eps, chunk_size=17)
+    for key in full:
+        torch.testing.assert_close(chunked[key], full[key], rtol=0, atol=1e-14)
+    g1 = torch.autograd.grad(full["E_t_perp"].abs().sum(), r)[0]
+    g2 = torch.autograd.grad(chunked["E_t_perp"].abs().sum(), r)[0]
+    torch.testing.assert_close(g1, g2)
+    alone = cyl.nearfields(k0, P, r[1].detach(), eps)
+    for key in full:
+        torch.testing.assert_close(full[key][1].detach(), alone[key][0], rtol=0, atol=1e-13)
+    single = cyl.nearfields(k0, P, r.detach(), eps, precision="single")
+    assert single["E_t_par"].dtype == torch.complex64
+    for key in full:
+        torch.testing.assert_close(single[key].to(torch.complex128), full[key].detach(), rtol=0, atol=1e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="no CUDA device")
+def test_nearfields_cuda():
+    k0 = 2 * torch.pi / torch.tensor([600.0], **F64)
+    r, eps = torch.tensor([50.0, 80.0], **F64), torch.tensor([9 + 0.3j, 1.45**2])
+    P = torch.randn(50, 3, **F64) * 100
+    cpu = cyl.nearfields(k0, P, r, eps)
+    gpu = cyl.nearfields(k0.cuda(), P.cuda(), r.cuda(), eps.cuda())
+    for key in cpu:
+        torch.testing.assert_close(gpu[key].cpu(), cpu[key], rtol=0, atol=1e-12)
