@@ -37,6 +37,7 @@ and provides high-level access to the main functionalities:
    :toctree: generated/
 
    Particle
+   Cylinder
 
 
 Multishell
@@ -49,6 +50,18 @@ like cross sections, angular scattering and near-fields
    :toctree: generated/
 
    multishell
+
+
+Cylinder
+--------
+
+Mie theory of infinitely long circular cylinders (2D): Mie coefficients,
+cross sections per unit length and angular scattering at normal incidence.
+
+.. autosummary::
+   :toctree: generated/
+
+   cylinder
 
 
 Materials
@@ -122,9 +135,10 @@ __credits__ = []
 # that should be available from the top-level of the package namespace
 
 # modules
-from pymiediff.main import Particle
+from pymiediff.main import Particle, Cylinder
 from . import special
 from . import multishell
+from . import cylinder
 from . import coreshell
 from . import helper
 from . import materials

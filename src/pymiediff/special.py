@@ -7,7 +7,9 @@ harmonic (VSH) helpers used by Mie coefficient and near-field solvers.
 
 Both SciPy-backed and torch-native recurrence implementations are available.
 The Peña/Yang log-derivative recurrences are also implemented for stable
-multilayer computations.
+multilayer computations. Cylindrical Bessel functions of real argument
+(:func:`bessel_jy_real`) and the cylindrical log-derivative
+(:func:`cyl_D1_n`) are used by :mod:`pymiediff.cylinder`.
 """
 # %%
 import math
@@ -1500,6 +1502,149 @@ def vsh_pena(
     )
 
     return M_o1n, M_e1n, N_o1n, N_e1n
+
+
+# =============================================================================
+# cylindrical (integer order) Bessel functions for 2D Mie theory
+# =============================================================================
+_EULER_GAMMA = 0.5772156649015329
+
+
+def _cyl_turning_order(x):
+    """Start order of downward recurrences beyond the turning point ``n ~ |x|``."""
+    x_abs = x.detach().abs()
+    x_abs = x_abs[torch.isfinite(x_abs)]
+    if x_abs.numel() == 0:
+        return 0
+    x_max = float(x_abs.max())
+    return int(math.ceil(x_max + 8.0 * x_max ** (1.0 / 3.0)))
+
+
+def bessel_jy_real(n_max: int, x: torch.Tensor):
+    """Cylindrical Bessel functions ``J_n(x)``, ``Y_n(x)`` of real argument.
+
+    Pure torch (autograd and GPU), for orders ``n = 0..n_max`` and real
+    ``x > 0`` of any shape. Accurate to ~1e-15 absolute in double precision
+    (``torch.special.bessel_j0`` etc. are only accurate to ~1e-7 and have no
+    autograd).
+
+    Parameters
+    ----------
+    n_max : int
+        Maximum order.
+    x : torch.Tensor
+        Real, positive arguments.
+
+    Returns
+    -------
+    J, Y : torch.Tensor
+        Shape ``(n_max + 1, *x.shape)``.
+
+    Notes
+    -----
+    ``J_n`` by Miller's algorithm: downward recurrence
+    ``J_{n-1} = (2n/x) J_n - J_{n+1}`` from beyond the turning point,
+    normalised with ``J_0 + 2 sum_k J_2k = 1``, with per-element rescaling
+    against overflow. It is stable for all orders and divides by no Bessel
+    value, so values and gradients are finite also at zeros of ``J_n``. ``Y_0`` and ``Y_1`` from the Neumann series
+
+    ``Y_0 = (2/pi) (ln(x/2) + gamma) J_0 - (4/pi) sum_k (-1)^k J_2k / k``,
+    ``Y_1 = -Y_0' = (2/pi) [(ln(x/2) + gamma) J_1 - J_0 / x]
+    + (2/pi) sum_k (-1)^k (J_2k-1 - J_2k+1) / k``,
+
+    then ``Y_n`` by the (stable) upward recurrence. ``Y_n`` overflows for
+    ``n >> x``; callers must handle large values (see
+    :func:`pymiediff.cylinder.mie_coefficients`).
+    """
+    n_max = int(n_max)
+    x = torch.as_tensor(x)
+    if not x.is_floating_point() or x.is_complex():
+        raise ValueError("`x` must be a real floating point tensor.")
+    n_start = max(n_max + 1, _cyl_turning_order(x)) + 20
+    n_start += n_start % 2  # even: the normalisation sum ends on an even order
+
+    # Miller: downward recurrence J_{n-1} = (2n/x) J_n - J_{n+1} on values
+    # (no division by values: finite gradients also at zeros of J_n). Against
+    # overflow, an element is divided by `big` when it exceeds it, and the
+    # number of rescalings is counted per element; values stored earlier are
+    # brought to the common scale at the end (they underflow to 0 if needed).
+    big = torch.finfo(x.dtype).max ** 0.25
+    j_next = torch.zeros_like(x)
+    j_curr = torch.full_like(x, 1.0 / big)  # seed at n_start
+    scale_count = torch.zeros_like(x)
+    vals = [None] * (n_start + 1)
+    counts = [None] * (n_start + 1)
+    vals[n_start], counts[n_start] = j_curr, scale_count
+    for n in range(n_start, 0, -1):
+        j_prev = (2.0 * n / x) * j_curr - j_next
+        over = j_prev.detach().abs() > big
+        j_prev = torch.where(over, j_prev / big, j_prev)
+        j_curr = torch.where(over, j_curr / big, j_curr)
+        scale_count = scale_count + over.to(x.dtype)
+        vals[n - 1], counts[n - 1] = j_prev, scale_count
+        j_next, j_curr = j_curr, j_prev
+    # common scale: the one of order 0 (the last, largest count)
+    k_final = scale_count
+    p = [
+        v * torch.pow(torch.full_like(x, big), -(k_final - c)) for v, c in zip(vals, counts)
+    ]
+    norm = p[0] + 2.0 * torch.stack(p[2::2], dim=0).sum(dim=0)
+    J = [p_n / norm for p_n in p]
+
+    log_term = torch.log(x / 2.0) + _EULER_GAMMA
+    k_max = n_start // 2
+    sign = torch.tensor(
+        [(-1.0) ** k / k for k in range(1, k_max + 1)], dtype=x.dtype, device=x.device
+    ).view((-1,) + (1,) * x.ndim)
+    J_even = torch.stack(J[2::2], dim=0)  # J_2k, k = 1..k_max
+    y0 = (2.0 / math.pi) * log_term * J[0] - (4.0 / math.pi) * (sign * J_even).sum(0)
+    J_odd_lo = torch.stack(J[1:-1:2], dim=0)  # J_2k-1, k = 1..k_max
+    J_odd_hi = torch.stack(J[3::2] + [torch.zeros_like(x)], dim=0)  # J_2k+1
+    y1 = (2.0 / math.pi) * (log_term * J[1] - J[0] / x) + (2.0 / math.pi) * (
+        sign * (J_odd_lo - J_odd_hi)
+    ).sum(0)
+
+    Y = [y0, y1]
+    for n in range(1, n_max):
+        Y.append((2.0 * n / x) * Y[-1] - Y[-2])
+    return torch.stack(J[: n_max + 1], dim=0), torch.stack(Y[: n_max + 1], dim=0)
+
+
+def cyl_D1_n(n_max: int, z: torch.Tensor, n_add: int = 15, eps: float = 1e-30):
+    """Log-derivative ``D_n(z) = J_n'(z) / J_n(z)`` of cylindrical Bessel functions.
+
+    Downward recurrence ``D_{n-1} = (n-1)/z - 1 / (D_n + n/z)``, seeded with 0
+    at ``max(n_max, |z| + 8 |z|^(1/3)) + n_add`` (beyond the turning point,
+    as for the spherical ``D1``). Complex ``z`` of any shape; pure torch.
+
+    Parameters
+    ----------
+    n_max : int
+        Maximum order.
+    z : torch.Tensor
+        Complex arguments.
+    n_add : int, default=15
+        Extra recurrence depth.
+    eps : float, default=1e-30
+        Replaces exact zeros of denominators.
+
+    Returns
+    -------
+    torch.Tensor
+        Shape ``(n_max + 1, *z.shape)``, orders ``0..n_max``.
+    """
+    n_max = int(n_max)
+    n_start = max(n_max, _cyl_turning_order(z)) + int(n_add)
+    D_list = [None] * (n_max + 1)
+    D_next = torch.zeros_like(z)
+    for n in range(n_start, 0, -1):
+        den = D_next + n / z
+        den = torch.where(den == 0, eps, den)
+        D_curr = (n - 1) / z - 1.0 / den  # D_{n-1}
+        if n - 1 <= n_max:
+            D_list[n - 1] = D_curr
+        D_next = D_curr
+    return torch.stack(D_list, dim=0)
 
 
 if __name__ == "__main__":

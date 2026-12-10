@@ -3,7 +3,8 @@
 pymiediff.main
 ==============
 
-High‑level interface for a single spherical (core / multishell) particle.
+High‑level interface for a single spherical (core / multishell) particle,
+and for an infinitely long cylinder (:class:`Cylinder`).
 
 The module defines the :class:`Particle` class, which bundles core radius,
 shell(s) radius (optional), core/shells/environment materials and the device on
@@ -425,6 +426,112 @@ class Particle:
         res_nf = _squeeze_dimensions(res_nf)
 
         return res_nf
+
+
+class Cylinder(Particle):
+    """Infinitely long circular cylinder (2D Mie theory), axis along y.
+
+    Same materials and devices as :class:`Particle`, with the observables of
+    :mod:`pymiediff.cylinder`: cross sections per unit length and angular
+    scattering in the plane perpendicular to the axis, for a plane wave at
+    normal incidence along +z. Results are given for both polarizations,
+    ``par`` (incident E parallel to the axis) and ``perp`` (perpendicular),
+    and their average.
+
+    Examples
+    --------
+    >>> import torch, pymiediff as pmd
+    >>> c = pmd.Cylinder(r_layers=[100.0], mat_layers=[3.5], mat_env=1.0)
+    >>> cs = c.get_cross_sections(2 * torch.pi / torch.linspace(500, 900, 5))
+    >>> cs["q_sca_par"].shape
+    torch.Size([5])
+    """
+
+    def __init__(
+        self,
+        r_layers=None,
+        eps_layers=None,
+        mat_layers=None,
+        mat_env=1.0,
+        device=None,
+    ):
+        """Create a cylinder model.
+
+        Parameters
+        ----------
+        r_layers : float, list or torch.Tensor
+            Cylinder radius (nm), one entry (homogeneous cylinders only).
+        eps_layers : list or torch.Tensor, optional
+            Permittivity, shape ``(1,)`` or ``(1, N_k0)``.
+        mat_layers : list, optional
+            One material: a pymiediff material or a number (refractive index).
+        mat_env : material or number, default=1.0
+            Medium (a number is the refractive index). Lossless only.
+        device : str or torch.device, optional
+            Torch device, default ``"cpu"``.
+        """
+        super().__init__(
+            r_layers=torch.atleast_1d(_as_tensor(r_layers)) if r_layers is not None else None,
+            eps_layers=eps_layers,
+            mat_layers=mat_layers,
+            mat_env=mat_env,
+            device=device,
+        )
+        if int(self.r_layers.numel()) != 1:
+            raise NotImplementedError(
+                "Only homogeneous cylinders (one layer) are implemented so far."
+            )
+
+    def __repr__(self):
+        out_str = "cylinder, infinitely long along y (on device: {})\n".format(self.device)
+        out_str += " - radius   = {}nm\n".format(self.r_layers.data)
+        if self.mat_layers is not None:
+            out_str += " - material : {}\n".format(self.mat_layers[0].__name__)
+        else:
+            out_str += " - epsilon provided directly\n"
+        out_str += " - environment    : {}\n".format(self.mat_env.__name__)
+        return out_str
+
+    def _call(self, func, k0, *args, **kwargs):
+        from pymiediff.helper.helper import _squeeze_dimensions
+
+        k0 = _as_tensor(k0, device=self.device)
+        eps_layers, eps_env = self.get_material_permittivities(k0)
+        res = func(k0, *args, r_layers=self.r_layers, eps_layers=eps_layers,
+                   eps_env=eps_env, **kwargs)
+        return _squeeze_dimensions(res)
+
+    def get_mie_coefficients(self, k0: torch.Tensor, **kwargs) -> dict:
+        """Mie coefficients ``a_n`` (E perpendicular), ``b_n`` (E parallel), n = 0..n_max.
+
+        See :func:`pymiediff.cylinder.mie_coefficients`.
+        """
+        from pymiediff import cylinder
+
+        return self._call(cylinder.mie_coefficients, k0, **kwargs)
+
+    def get_cross_sections(self, k0: torch.Tensor, **kwargs) -> dict:
+        """Cross sections per unit length (nm) and efficiencies (relative to 2 r).
+
+        See :func:`pymiediff.cylinder.cross_sections`.
+        """
+        from pymiediff import cylinder
+
+        return self._call(cylinder.cross_sections, k0, **kwargs)
+
+    def get_angular_scattering(self, k0: torch.Tensor, theta: torch.Tensor, **kwargs) -> dict:
+        """Angular scattering in the plane perpendicular to the axis.
+
+        See :func:`pymiediff.cylinder.angular_scattering`.
+        """
+        from pymiediff import cylinder
+
+        theta = _as_tensor(theta, device=self.device)
+        return self._call(cylinder.angular_scattering, k0, theta, **kwargs)
+
+    def get_nearfields(self, *args, **kwargs):
+        """Not implemented yet for cylinders."""
+        raise NotImplementedError("Near fields of cylinders are not implemented yet.")
 
 
 if __name__ == "__main__":
