@@ -18,6 +18,7 @@ import torch.utils.checkpoint
 import numpy as np
 
 from pymiediff import special
+from pymiediff.helper.helper import _as_tensor
 from pymiediff import helper
 
 
@@ -445,7 +446,7 @@ def _broadcast_mie_config(k0, r_c, r_s, eps_c, eps_s, eps_env):
         (with ``k0``/``eps_env`` having leading singleton particle axis).
     """
     # convert everything to tensors
-    k0 = torch.as_tensor(k0)
+    k0 = _as_tensor(k0)
     k0 = k0.squeeze()  # remove possible empty dimensions
     k0 = torch.atleast_1d(k0)  # if single value, expand (=spectrum)
     assert len(k0.shape) == 1
@@ -456,27 +457,27 @@ def _broadcast_mie_config(k0, r_c, r_s, eps_c, eps_s, eps_env):
     # input shape r_c,s: N particles
     # input shape eps_env: N wavelengths
     # input shape eps_c,s: (N particles, N wavelengths)
-    r_c = torch.as_tensor(r_c)
+    r_c = _as_tensor(r_c)
     r_c = torch.atleast_1d(r_c)  # if single particle, expand
     assert len(r_c.shape) == 1
     r_c = r_c.unsqueeze(-1)  # add wavelength dimension
     r_c = r_c.broadcast_to((r_c.shape[0], k0.shape[1]))
 
-    r_s = torch.as_tensor(r_s)
+    r_s = _as_tensor(r_s)
     r_s = torch.atleast_1d(r_s)  # if single particle, expand
     assert len(r_s.shape) == 1
     r_s = r_s.unsqueeze(-1)  # add wavelength dimension
     r_s = r_s.broadcast_to((r_s.shape[0], k0.shape[1]))
     assert r_c.shape == r_s.shape
 
-    eps_c = torch.as_tensor(eps_c)
+    eps_c = _as_tensor(eps_c)
     eps_c = torch.atleast_1d(eps_c)
     if eps_c.dim() == 1 and len(eps_c) == len(r_c):
         eps_c = eps_c.broadcast_to((r_c.shape[0], k0.shape[1]))
     else:
         eps_c = eps_c.reshape((r_c.shape[0], k0.shape[1]))
 
-    eps_s = torch.as_tensor(eps_s)
+    eps_s = _as_tensor(eps_s)
     eps_s = torch.atleast_1d(eps_s)
     if eps_s.dim() == 1 and len(eps_s) == len(r_s):
         eps_s = eps_s.broadcast_to((r_s.shape[0], k0.shape[1]))
@@ -490,7 +491,7 @@ def _broadcast_mie_config(k0, r_c, r_s, eps_c, eps_s, eps_env):
     assert eps_s.shape[1] == k0.shape[1]
 
     # input shape should be as k0
-    eps_env = torch.as_tensor(eps_env)
+    eps_env = _as_tensor(eps_env)
     eps_env = torch.atleast_1d(eps_env).unsqueeze(0)  # particle dim.
 
     return k0, r_c, r_s, eps_c, eps_s, eps_env
@@ -519,7 +520,7 @@ def _as_layer_inputs(
         raise ValueError("`r_layers` and `eps_layers` must be provided together.")
 
     if r_layers is not None and eps_layers is not None:
-        return torch.as_tensor(r_layers), torch.as_tensor(eps_layers)
+        return _as_tensor(r_layers), _as_tensor(eps_layers)
 
     if r_c is None or eps_c is None:
         raise ValueError(
@@ -532,13 +533,13 @@ def _as_layer_inputs(
     if eps_s is None:
         eps_s = eps_c
 
-    r_c_t = torch.atleast_1d(torch.as_tensor(r_c))
-    r_s_t = torch.atleast_1d(torch.as_tensor(r_s))
+    r_c_t = torch.atleast_1d(_as_tensor(r_c))
+    r_s_t = torch.atleast_1d(_as_tensor(r_s))
     if r_c_t.shape != r_s_t.shape:
         raise ValueError("`r_c` and `r_s` must have compatible shapes.")
 
-    eps_c_t = torch.as_tensor(eps_c)
-    eps_s_t = torch.as_tensor(eps_s)
+    eps_c_t = _as_tensor(eps_c)
+    eps_s_t = _as_tensor(eps_s)
 
     # 1D eps with N_part == N_k0: per-particle constant or spectral?
     if (
@@ -633,14 +634,14 @@ def _broadcast_mie_layers(k0, r_layers, eps_layers, eps_env):
     # on the CPU while the rest of the inputs live on a GPU.
     device = _common_device(k0, r_layers, eps_layers, eps_env)
 
-    k0 = torch.as_tensor(k0, device=device).squeeze()
+    k0 = _as_tensor(k0, device=device).squeeze()
     k0 = torch.atleast_1d(k0)
     if k0.ndim != 1:
         raise ValueError("`k0` must be a 1D tensor-like object.")
     n_k0 = k0.shape[0]
     k0 = k0.unsqueeze(0)  # particle dim
 
-    r_layers = torch.as_tensor(r_layers, device=device)
+    r_layers = _as_tensor(r_layers, device=device)
     r_layers = torch.atleast_1d(r_layers)
     if r_layers.ndim == 1:
         r_layers = r_layers.unsqueeze(0)
@@ -652,7 +653,7 @@ def _broadcast_mie_layers(k0, r_layers, eps_layers, eps_env):
     if n_layers > 1 and not torch.all(r_layers[:, 1:] > r_layers[:, :-1]):
         raise ValueError("`r_layers` must be strictly increasing along layer axis.")
 
-    eps_layers = torch.as_tensor(eps_layers, device=device)
+    eps_layers = _as_tensor(eps_layers, device=device)
     eps_layers = torch.atleast_1d(eps_layers)
 
     # accepted eps_layers layouts:
@@ -690,7 +691,7 @@ def _broadcast_mie_layers(k0, r_layers, eps_layers, eps_env):
     else:
         raise ValueError("`eps_layers` must be 1D, 2D, or 3D.")
 
-    eps_env = torch.as_tensor(eps_env, device=device)
+    eps_env = _as_tensor(eps_env, device=device)
     eps_env = torch.atleast_1d(eps_env)
     if eps_env.ndim != 1:
         raise ValueError("`eps_env` must be scalar or 1D.")

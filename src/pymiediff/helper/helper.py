@@ -406,6 +406,27 @@ def interp1d(x_eval: torch.Tensor, x_dat: torch.Tensor, y_dat: torch.Tensor):
     return y_eval
 
 
+def _as_tensor(value, device=None):
+    """``torch.as_tensor`` that keeps double precision for Python inputs.
+
+    Python numbers and lists become float64 / complex128 (``torch.as_tensor``
+    would give float32 / complex64 and lose ~8 digits before any computation),
+    integers become float64. Tensors and numpy arrays keep their dtype; tensors
+    are not copied, so their autograd graph is kept.
+    """
+    if isinstance(value, torch.Tensor):
+        return value if device is None else value.to(device=device)
+    t = torch.as_tensor(value, device=device)
+    is_numpy = type(value).__module__.startswith("numpy")
+    if t.dtype == torch.float32 and not is_numpy:
+        t = torch.as_tensor(value, dtype=torch.float64, device=device)
+    elif t.dtype == torch.complex64 and not is_numpy:
+        t = torch.as_tensor(value, dtype=torch.complex128, device=device)
+    elif not (t.is_floating_point() or t.is_complex()):
+        t = t.to(torch.float64)
+    return t
+
+
 def _squeeze_dimensions(results_dict):
     """Squeeze singleton dimensions for all tensor values in a dictionary.
 

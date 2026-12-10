@@ -40,6 +40,8 @@ Both APIs are supported:
 
 import torch
 
+from pymiediff.helper.helper import _as_tensor
+
 
 class Particle:
     """Spherical particle container used by high-level pymiediff workflows."""
@@ -142,14 +144,14 @@ class Particle:
             if (eps_layers is None) and (mat_layers is None):
                 raise ValueError("Provide either `eps_layers` or `mat_layers` in multilayer mode.")
 
-            self.r_layers = torch.as_tensor(r_layers, device=self.device)
+            self.r_layers = _as_tensor(r_layers, device=self.device)
             if self.r_layers.ndim != 1:
                 raise ValueError("For `Particle`, `r_layers` must be one-dimensional (L,).")
             if self.r_layers.numel() < 1:
                 raise ValueError("`r_layers` must contain at least one layer.")
 
             if eps_layers is not None:
-                self.eps_layers = torch.as_tensor(eps_layers, device=self.device)
+                self.eps_layers = _as_tensor(eps_layers, device=self.device)
             else:
                 if len(mat_layers) != int(self.r_layers.numel()):
                     raise ValueError("`mat_layers` length must match number of `r_layers`.")
@@ -168,7 +170,7 @@ class Particle:
             def _as_radius(val):
                 if isinstance(val, torch.Tensor):
                     return val.to(device=self.device)
-                return torch.as_tensor(val, device=self.device)
+                return _as_tensor(val, device=self.device)
 
             if r_shell is None:
                 self.r_layers = _as_radius(r_core).unsqueeze(0)
@@ -256,7 +258,7 @@ class Particle:
         tuple
             ``(eps_layers, eps_env)``.
         """
-        k0 = torch.as_tensor(k0, device=self.device)
+        k0 = _as_tensor(k0, device=self.device)
         wl0 = 2 * torch.pi / k0
 
         eps_env = self.mat_env.get_epsilon(wavelength=wl0)
@@ -291,7 +293,7 @@ class Particle:
         """
         from pymiediff.multishell import mie_coefficients
 
-        k0 = torch.as_tensor(k0, device=self.device)
+        k0 = _as_tensor(k0, device=self.device)
         eps_layers, eps_env = self.get_material_permittivities(k0)
         res = mie_coefficients(
             k0,
@@ -326,7 +328,7 @@ class Particle:
         """
         from pymiediff.multishell import cross_sections
 
-        k0 = torch.as_tensor(k0, device=self.device)
+        k0 = _as_tensor(k0, device=self.device)
         eps_layers, eps_env = self.get_material_permittivities(k0)
         res = cross_sections(
             k0,
@@ -364,8 +366,8 @@ class Particle:
         """
         from pymiediff.multishell import angular_scattering
 
-        k0 = torch.as_tensor(k0, device=self.device)
-        theta = torch.as_tensor(theta, device=self.device)
+        k0 = _as_tensor(k0, device=self.device)
+        theta = _as_tensor(theta, device=self.device)
 
         eps_layers, eps_env = self.get_material_permittivities(k0)
         res_angSca = angular_scattering(
@@ -403,8 +405,8 @@ class Particle:
         """
         from pymiediff.multishell import nearfields
 
-        k0 = torch.as_tensor(k0, device=self.device)
-        r_probe = torch.as_tensor(r_probe, device=self.device)
+        k0 = _as_tensor(k0, device=self.device)
+        r_probe = _as_tensor(r_probe, device=self.device)
         assert r_probe.shape[-1] == 3
 
         eps_layers, eps_env = self.get_material_permittivities(k0)
