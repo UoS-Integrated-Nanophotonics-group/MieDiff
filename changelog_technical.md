@@ -53,12 +53,14 @@ Versions up to v0.12 are listed in `changelog.md` only.
    for high-index or metallic cylinders): `bessel_jy_real` caps |Y_n| at
    finfo.max**0.45 (zero gradient) instead of returning -inf, the coefficients there
    (< 1 / big) are set to 0; values and gradients stay finite. (Before the cap, -inf in
-   the graph gave NaN gradients w.r.t. the radius from x ~ 300 for Si-like cylinders,
-   although the forward values were right.)
- - Large cylinders: stable up to x ~ 1e4 (15 000 orders for n = 1.5). Vs scipy to
-   2e-11 at x = 1e4; lossless q_abs ~ 1e-16; autograd = finite differences at x = 1000
-   (metal m = 0.1 + 3.5i). Real-argument J_n, Y_n: error / |H_n| ~ 1e-13 (x = 1e3) to
-   2e-11 (x = 2e4), the x * eps conditioning.
+   the graph gave NaN gradients w.r.t. the outer radius from x ~ 300 for Si-like
+   cylinders, although the forward values were right.)
+ - Large cylinders: stable up to x ~ 1e4 (35 000 orders for n = 3.5). Vs mpmath at
+   x ~ 1000-1300, all orders to 4e-14 (metal m = 0.1 + 3.5i, Si/SiO2 core-shell, 2 um
+   and 30 um Ag shells, 20 nm Au film); vs scipy to 2e-11 at x = 1e4; lossless 3-layer
+   q_abs ~ 1e-12 at x = 1e4; splitting one material into layers changes nothing
+   (4e-16); autograd = finite differences at x = 1000. Real-argument J_n, Y_n:
+   error / |H_n| ~ 1e-13 (x = 1e3) to 2e-11 (x = 2e4), the x * eps conditioning.
  - Truncation: x + 4 x^(1/3) + 2, at least |m x|, largest of the batch.
  - Validation (`tests/test_cylinder.py`, 21 tests): coefficients vs scipy (complex
    Bessel functions) to 1e-12 for dielectric, absorbing, metal (in a medium), large
