@@ -3,14 +3,16 @@
 Infinite cylinders (2D Mie theory)
 ==================================
 
-Scattering by an infinitely long, homogeneous silicon nanowire (axis along y)
-at normal incidence (only homogeneous cylinders are supported so far):
+Scattering by an infinitely long silicon nanowire (axis along y) at normal
+incidence (core-shell and multilayer cylinders work the same way, with several
+radii and materials):
 
 - efficiency spectra for both polarizations (E parallel / perpendicular to the
   wire axis),
 - decomposition into the cylindrical orders n = 0, 1, 2, ...,
 - angular scattering patterns,
-- the gradient of the scattering with respect to the radius.
+- the gradient of the scattering with respect to the radius,
+- core-shell wires (silica core, gold shell).
 
 author: P. Wiecha, 12/2026
 """
@@ -118,5 +120,30 @@ ax[1].axhline(0, color="k", lw=0.5)
 ax[1].set_ylabel("$dQ_{sca} / dr$ (1/nm)")
 for a in ax:
     a.set_xlabel("radius (nm)")
+plt.tight_layout()
+plt.show()
+
+# %%
+# core-shell wires
+# ----------------
+# Layers work as for spheres: `r_layers` are the cumulative outer radii from
+# the core outwards. Here: a 50 nm silica core with a gold shell of varying
+# thickness. The plasmon of the shell (E perpendicular to the axis) red-shifts
+# as the shell gets thinner.
+
+mat_au = pmd.materials.MatDatabase("Au")
+fig, ax = plt.subplots(figsize=(5, 3.5))
+for t_shell in [5.0, 10.0, 20.0, 40.0]:
+    shell_wire = pmd.Cylinder(
+        r_layers=[50.0, 50.0 + t_shell],
+        mat_layers=[1.45, mat_au],
+        mat_env=1.33,
+    )
+    cs_shell = shell_wire.get_cross_sections(k0)
+    ax.plot(wl0, cs_shell["q_ext_perp"], label=f"shell {t_shell:.0f} nm")
+ax.set_xlabel("wavelength (nm)")
+ax.set_ylabel("$Q_{ext}$ (E perpendicular)")
+ax.set_title("silica core (r = 50 nm), gold shell, in water")
+ax.legend()
 plt.tight_layout()
 plt.show()

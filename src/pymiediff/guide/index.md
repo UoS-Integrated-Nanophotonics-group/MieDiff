@@ -9,8 +9,8 @@ wavelength), vectorized over wavelengths and particles, and runs on GPU.
 It gives cross sections and efficiencies (with the electric / magnetic multipole
 decomposition), angular scattering (S1, S2, polarized intensities), electric and
 magnetic near fields inside and outside the particle, and the Mie coefficients.
-Infinitely long homogeneous cylinders (wires, fibers; 2D Mie theory) are covered too:
-`pmd.Cylinder`, topic `cylinders`. Multilayer (core-shell) cylinders are not supported yet. It does not handle other shapes, substrates or coupling between
+Infinitely long cylinders (wires, fibers; 2D Mie theory), homogeneous or multilayer,
+are covered too: `pmd.Cylinder`, topic `cylinders`. It does not handle other shapes, substrates or coupling between
 several particles: for those, convert a sphere to a torchgdm structure (topic
 `torchgdm`).
 
@@ -131,7 +131,7 @@ divided by the geometric cross section `cs_geo` = pi r_outer²), `cs_ext`, `cs_s
 | `observables` | cross sections, multipoles, angular scattering, near fields (memory, chunks), Mie coefficients |
 | `autodiff` | gradients w.r.t. radii, materials and wavelength; optimization loops; checks |
 | `accuracy` | truncation order, backends, precision, large particles, speed, GPU |
-| `cylinders` | homogeneous infinite cylinders (2D): polarizations, cross sections per unit length, angular scattering |
+| `cylinders` | infinite (multilayer) cylinders (2D): polarizations, cross sections per unit length, angular scattering |
 | `torchgdm` | several particles, substrates and other structures: dipole and GPM models for torchgdm |
 
 Read one with `python -m pymiediff.guide <topic>`. Exact signatures and docstrings:

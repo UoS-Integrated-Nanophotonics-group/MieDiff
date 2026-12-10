@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Mie theory of infinitely long circular cylinders (2D), pure torch.
 
-Scattering by a homogeneous cylinder of radius ``r`` (axis along y) in a
-lossless medium, illuminated by a plane wave at normal incidence (propagation
+Scattering by a homogeneous, core-shell or multilayer circular cylinder
+(axis along y, outer radius ``r``) in a lossless medium, illuminated by a plane wave at normal incidence (propagation
 along +z, perpendicular to the axis). Everything is differentiable with torch
 autograd, vectorized over particles and wavelengths, and runs on GPU.
 
@@ -20,11 +20,12 @@ spheres, the orders run from ``n = 0``: ``n = 0`` and ``n >= 1`` contribute,
 and orders ``+n`` and ``-n`` are equal at normal incidence (factor 2 for
 ``n >= 1``).
 
-Limitations: only **homogeneous** cylinders (one material, one radius) are
-supported. Core-shell and multilayer cylinders are not implemented yet
-(``r_layers`` with more than one layer raises ``NotImplementedError``); the
-layer axis of ``r_layers`` / ``eps_layers`` is kept only for consistency with
-the sphere API. Near fields and oblique incidence are not available either.
+Layers are given as for spheres: ``r_layers`` holds the cumulative outer
+radii from the core outwards, ``eps_layers`` the permittivities. Multilayer
+cylinders use a layer recursion of log-derivatives and ratios of ``J_n`` and
+``H_n`` of complex argument (the cylindrical analogue of Peña and Pal's
+algorithm), stable for thick lossy and metallic shells. Not available yet:
+near fields, oblique incidence.
 
 Shapes follow the sphere solver (:mod:`pymiediff.multishell`): dimension 0 is
 the order, 1 the particle, 2 the wavelength, 3 angles.
@@ -76,19 +77,18 @@ def mie_coefficients(
     n_max=None,
     precision="double",
 ) -> dict:
-    """Mie coefficients of homogeneous infinite circular cylinders, normal incidence.
+    """Mie coefficients of (multilayer) infinite circular cylinders, normal incidence.
 
     Parameters
     ----------
     k0 : tensor-like
         Vacuum wavenumber(s) ``2 pi / wavelength`` (rad/nm), shape ``(N_k0,)``.
     r_layers : tensor-like
-        Cylinder radius (nm): shape ``(1,)`` or ``(N_part, 1)``. Homogeneous
-        cylinders only: the layer axis must have length 1 (more layers raise
-        ``NotImplementedError``; it is kept for consistency with spheres).
+        Outer radii (nm) of the layers, cumulative from the core outwards:
+        shape ``(L,)`` or ``(N_part, L)``; ``L = 1`` for homogeneous cylinders.
     eps_layers : tensor-like
-        Permittivity of the (single) cylinder material: ``(1,)``, ``(N_part, 1)``, ``(1, N_k0)``
-        or ``(N_part, 1, N_k0)``.
+        Permittivities of the layers: ``(L,)``, ``(N_part, L)``, ``(L, N_k0)``
+        or ``(N_part, L, N_k0)``.
     eps_env : tensor-like, default=1.0
         Permittivity of the (lossless) medium, scalar or ``(N_k0,)``.
     n_max : int, optional
@@ -102,21 +102,27 @@ def mie_coefficients(
     dict
         ``a_n`` (E perpendicular to the axis) and ``b_n`` (E parallel), shape
         ``(n_max + 1, N_part, N_k0)`` for orders ``n = 0..n_max``; ``n``,
-        ``n_max``, ``k0``, ``k`` (wavenumber in the medium), ``x`` (size
-        parameter ``k r``), ``m`` (relative refractive index), ``r_layers``,
-        ``eps_layers``, ``eps_env``, ``n_env``.
+        ``n_max``, ``k0``, ``k`` (wavenumber in the medium), ``x`` (outer
+        size parameter ``k r``, ``(N_part, N_k0)``), ``x_layers`` and ``m``
+        (size parameters and relative refractive indices of the layers,
+        ``(N_part, L, N_k0)``), ``r_layers``, ``eps_layers``, ``eps_env``,
+        ``n_env``.
 
     Notes
     -----
     With ``D_n(z) = J_n'(z) / J_n(z)`` and ``H_n = J_n + i Y_n`` (time
     dependence exp(-i omega t)), Bohren & Huffman Eq. (8.38) divided by
-    ``J_n(m x)``::
+    ``J_n(m x)`` reads for a homogeneous cylinder::
 
         b_n = [J_n'(x) - m D_n(mx) J_n(x)] / [H_n'(x) - m D_n(mx) H_n(x)]
         a_n = [m J_n'(x) - D_n(mx) J_n(x)] / [m H_n'(x) - D_n(mx) H_n(x)]
 
-    ``D_n`` of the complex internal argument comes from a downward
-    recurrence, ``J_n`` and ``Y_n`` of the real external argument from
+    For several layers, ``m D_n(mx)`` and ``D_n(mx) / m`` are replaced by
+    the log-derivatives (admittances) of the field at the outer surface,
+    carried outwards layer by layer (see :func:`_layer_recursion`, and
+    :func:`pymiediff.special.cyl_jh_ratio_n` for the ``J_n / H_n`` ratios).
+    ``D_n`` of complex arguments comes from a downward recurrence, ``J_n``
+    and ``Y_n`` of the real external argument from
     :func:`pymiediff.special.bessel_jy_real`. Where ``|Y_n(x)|`` is too large
     for the floating point range (orders ``n >> x``: thin cylinders in a
     batch with thick ones, or ``n_max ~ |m x|`` for high-index and metallic
@@ -126,22 +132,25 @@ def mie_coefficients(
     k0, r_layers, eps_layers, eps_env, _, n_env = _broadcast_mie_layers(
         k0, r_layers, eps_layers, eps_env
     )
-    if r_layers.shape[1] != 1:
-        raise NotImplementedError(
-            "Only homogeneous cylinders (one layer) are implemented so far."
-        )
     if torch.is_complex(eps_env) and bool((eps_env.imag != 0).any()):
         raise ValueError("The medium must be lossless (real `eps_env`).")
     if bool((r_layers <= 0).any()):
         raise ValueError("Cylinder radii must be positive.")
+    if r_layers.shape[1] > 1 and bool((r_layers.diff(dim=1) < 0).any()):
+        raise ValueError(
+            "`r_layers` are the outer radii of the layers (cumulative): they "
+            "must increase from the core outwards."
+        )
+    n_layers = r_layers.shape[1]
 
     eps_env_r = (eps_env.real if torch.is_complex(eps_env) else eps_env).to(dtype_r)
     n_env_r = torch.sqrt(eps_env_r)  # (1, N_k0)
     k = k0.to(dtype_r) * n_env_r  # (1, N_k0)
-    r = r_layers[:, 0:1].to(dtype_r)  # (N_part, 1)
-    x = k * r  # (N_part, N_k0), real
-    m = torch.sqrt(eps_layers[:, 0, :].to(dtype_c)) / n_env_r.to(dtype_c)
-    mx = m * x.to(dtype_c)
+    x_layers = k.unsqueeze(1) * r_layers.to(dtype_r).unsqueeze(-1)  # (N_part, L, N_k0)
+    x = x_layers[:, -1]  # outer size parameter (N_part, N_k0), real
+    m = torch.sqrt(eps_layers.to(dtype_c)) / n_env_r.to(dtype_c).unsqueeze(1)
+    m = m.broadcast_to(x_layers.shape)  # (N_part, L, N_k0)
+    mx = m * x_layers.to(dtype_c)
 
     if n_max is None:
         n_max = _truncation_order(x, mx)
@@ -169,13 +178,12 @@ def mie_coefficients(
     H_der = torch.complex(J_der, Y_der)
     J_c, J_der_c = J.to(dtype_c), J_der.to(dtype_c)
 
-    D = special.cyl_D1_n(n_max, mx)  # (n_max+1, N_part, N_k0)
-    mD = m.unsqueeze(0) * D
+    G_par, G_perp = _layer_recursion(n_max, m, x_layers)
 
-    b_num = J_der_c - mD * J_c
-    b_den = H_der - mD * H
-    a_num = m.unsqueeze(0) * J_der_c - D * J_c
-    a_den = m.unsqueeze(0) * H_der - D * H
+    b_num = J_der_c - G_par * J_c
+    b_den = H_der - G_par * H
+    a_num = J_der_c - G_perp * J_c
+    a_den = H_der - G_perp * H
     zero = torch.zeros((), dtype=dtype_c, device=x.device)
     b_den = torch.where(huge, one.to(dtype_c), b_den)
     a_den = torch.where(huge, one.to(dtype_c), a_den)
@@ -190,12 +198,46 @@ def mie_coefficients(
         k0=k0.squeeze(0),
         k=k.squeeze(0),
         x=x,
+        x_layers=x_layers,
         m=m,
         r_layers=r_layers,
         eps_layers=eps_layers,
         eps_env=eps_env.squeeze(0),
         n_env=n_env_r.squeeze(0),
     )
+
+
+def _layer_recursion(n_max, m, x_layers):
+    """Admittances at the outer surface, for both polarizations.
+
+    Returns ``G_par = m_L f'/f`` and ``G_perp = f'/(m_L f)`` at ``m_L x_L``,
+    where ``f`` is the radial function (E_y for ``par``, H_y for ``perp``) in
+    the outer layer ``L``: both are continuous across the interfaces (E_y and
+    H_phi, or H_y and E_phi). In the core ``f = J_n``; in layer ``l`` it is
+    ``f = J_n + Q H_n``, with ``Q`` fixed by the value at the inner interface.
+    With ``R_n`` from :func:`pymiediff.special.cyl_jh_ratio_n`::
+
+        Qt = -R_n (D_n(z1) - h) / (D^H_n(z1) - h),   h = target f'/f at z1
+        f'/f (z2) = (D_n(z2) + Qt D^H_n(z2)) / (1 + Qt)
+
+    for ``z1 = m_l x_{l-1}``, ``z2 = m_l x_l`` (Yang's / Peña's recursion for
+    spheres, with cylindrical functions).
+    """
+    m0 = m[:, 0].unsqueeze(0)
+    D = special.cyl_D1_n(n_max, m[:, 0] * x_layers[:, 0])
+    G_par, G_perp = m0 * D, D / m0
+    for i_l in range(1, m.shape[1]):
+        m_l = m[:, i_l]
+        z1 = m_l * x_layers[:, i_l - 1]
+        z2 = m_l * x_layers[:, i_l]
+        R, D1_1, D1_2, DH_1, DH_2 = special.cyl_jh_ratio_n(n_max, z1, z2)
+        m_l = m_l.unsqueeze(0)
+        f_out = []
+        for h in (G_par / m_l, G_perp * m_l):
+            Qt = -R * (D1_1 - h) / (DH_1 - h)
+            f_out.append((D1_2 + Qt * DH_2) / (1.0 + Qt))
+        G_par, G_perp = m_l * f_out[0], f_out[1] / m_l
+    return G_par, G_perp
 
 
 def _order_weights(n_max, device, dtype):
@@ -213,7 +255,7 @@ def cross_sections(
     n_max=None,
     precision="double",
 ) -> dict:
-    """Extinction, scattering and absorption per unit length of homogeneous cylinders.
+    """Extinction, scattering and absorption per unit length of cylinders.
 
     Parameters
     ----------
@@ -251,7 +293,7 @@ def cross_sections(
     coef = torch.stack([b_n, a_n], dim=0)  # (2, n, Np, Nk): par, perp
     q_ext_orders = (2.0 / x) * w * coef.real
     q_sca_orders = (2.0 / x) * w * coef.abs() ** 2
-    cs_geo = 2.0 * mc["r_layers"][:, 0:1].to(x.dtype).broadcast_to(x.shape)
+    cs_geo = 2.0 * mc["r_layers"][:, -1:].to(x.dtype).broadcast_to(x.shape)
 
     out = dict(
         wavelength=2 * torch.pi / mc["k0"],
@@ -284,7 +326,7 @@ def angular_scattering(
     n_max=None,
     precision="double",
 ) -> dict:
-    """Angular scattering of homogeneous cylinders, plane perpendicular to the axis.
+    """Angular scattering of cylinders in the plane perpendicular to the axis.
 
     Parameters
     ----------

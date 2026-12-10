@@ -18,7 +18,7 @@
 # Welcome to pyMieDiff
 > pyTorch implementation of Mie theory
 
-pyMieDiff is a [Mie scattering](https://en.wikipedia.org/wiki/Mie_scattering) toolkit for layered (core-shell, multishell) spherical (nano-)particles and homogeneous (single-material) infinite cylinders in a homogeneous, isotropic environment. Multilayer cylinders are not supported yet. 
+pyMieDiff is a [Mie scattering](https://en.wikipedia.org/wiki/Mie_scattering) toolkit for layered (core-shell, multishell) spherical (nano-)particles and layered infinite cylinders in a homogeneous, isotropic environment. 
 The implementation is based on stable logarithmic derivative recurrences (following [Peña and Pal, CPC 180, 2348 (2009)](https://doi.org/10.1016/j.cpc.2009.07.010)).
 It is fully implemented in [PyTorch](https://pytorch.org/). The outstanding feature compared to similar tools is the general support of `torch`'s **automatic differentiation**.
 

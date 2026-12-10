@@ -1,14 +1,13 @@
 # Infinite cylinders (2D Mie theory)
 
-`pmd.Cylinder` and `pmd.cylinder` compute scattering by an infinitely long,
-homogeneous circular cylinder (wire, fiber, nanowire), axis along y, in a lossless
-medium. The plane wave travels along +z, perpendicular to the axis (normal
+`pmd.Cylinder` and `pmd.cylinder` compute scattering by an infinitely long
+circular cylinder (wire, fiber, nanowire), homogeneous, core-shell or with any
+number of concentric layers, axis along y, in a lossless medium. The plane wave travels along +z, perpendicular to the axis (normal
 incidence). Everything is differentiable, batched and GPU capable, as for spheres.
 
-**Homogeneous cylinders only.** `r_layers` must have exactly one radius and
-one material; core-shell or multilayer cylinders raise `NotImplementedError`
-(the `r_layers` / `eps_layers` names and layer axis only mirror the sphere API).
-Also not yet available: near fields, oblique incidence.
+Layers work as for spheres: `r_layers` are the **cumulative outer radii** from
+the core outwards, one material per layer. Not available yet: near fields,
+oblique incidence.
 
 ```python
 import torch
@@ -22,6 +21,10 @@ c = pmd.Cylinder(r_layers=[100.0],                              # radius, nm
 cs = c.get_cross_sections(k0)
 print(cs["q_sca_par"].shape)              # (121,)
 print(float(wl[cs["q_sca_perp"].argmax()]))
+
+# core-shell: Si core (r = 60 nm) with a 20 nm silica shell (outer radius 80 nm)
+cs_cs = pmd.Cylinder(r_layers=[60.0, 80.0],
+                     mat_layers=[pmd.materials.MatDatabase("Si"), 1.45]).get_cross_sections(k0)
 ```
 
 ## Two polarizations
@@ -64,9 +67,9 @@ theta = 0 is forward.
 
 ## Many cylinders, gradients
 
-The functional API takes batches with the shapes of the sphere API, with L = 1:
-`r_layers` `(N_particles, 1)`, `eps_layers` `(N_particles, 1, N_k0)` or `(1, N_k0)`
-for one material, `eps_env` a **permittivity**:
+The functional API takes batches with the shapes of the sphere API (L layers):
+`r_layers` `(N_particles, L)`, `eps_layers` `(N_particles, L, N_k0)`, `(L, N_k0)`
+or `(L,)`, `eps_env` a **permittivity**:
 
 ```python
 import torch
@@ -79,11 +82,17 @@ cs = pmd.cylinder.cross_sections(k0, r_layers=r, eps_layers=[12.0 + 0.1j],
 print(cs["q_sca_par"].shape)                       # (141, 1)
 cs["q_sca_par"].sum().backward()                   # d Q / d r for every radius
 print(r.grad.shape)
+
+# core-shell batch: Ag-like shell (eps = -15 + 0.5i) of 10 nm on silica cores
+r_cs = torch.stack([r.detach().squeeze(1), r.detach().squeeze(1) + 10.0], dim=1)  # (141, 2)
+cs = pmd.cylinder.cross_sections(k0, r_cs, [2.1 + 0j, -15.0 + 0.5j], eps_env=1.0)
 ```
 
 ## Accuracy
 
 The coefficients agree with scipy's complex Bessel functions to ~1e-15 and with
-treams to ~1e-8 (treams' own precision). The truncation `x + 4 x^(1/3) + 2`
+treams to ~1e-8 (treams' own precision). Multilayer coefficients agree with a
+high-precision (mpmath) reference to ~1e-15, also for thick metal shells and thin
+films; layers of one material give the homogeneous result. The truncation `x + 4 x^(1/3) + 2`
 (at least |m x|) is automatic; `n_max=` overrides it. Thin and thick cylinders can
 be mixed in one batch.

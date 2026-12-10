@@ -6,7 +6,7 @@ Versions up to v0.12 are listed in `changelog.md` only.
 
 ## [v0.15] - unreleased
 
-### Added - infinite cylinders (2D Mie theory, roadmap phase F1)
+### Added - infinite cylinders (2D Mie theory, roadmap phases F1 and F3)
 
  - new module `pymiediff.cylinder`: `mie_coefficients`, `cross_sections`,
    `angular_scattering` for homogeneous circular cylinders (axis along y) in a lossless
@@ -21,7 +21,7 @@ Versions up to v0.12 are listed in `changelog.md` only.
    `q_ext_orders`, `q_sca_orders` `(2, n_max + 1, ...)` with the factor 2 of +-n;
    angular `T_par`, `T_perp`, `i_*`, and `dcs_* = 2 |T|^2 / (pi k)` whose integral over
    0..2 pi is `cs_sca`.
- - new `pmd.Cylinder` (subclass of `Particle`: same materials and devices, one layer).
+ - new `pmd.Cylinder` (subclass of `Particle`: same materials, layers and devices).
    `get_nearfields` raises `NotImplementedError` (phase F2).
  - special functions (`pymiediff.special`), pure torch with autograd:
    - `bessel_jy_real(n_max, x)`: J_n, Y_n of real argument. J_n by Miller's downward
@@ -32,6 +32,23 @@ Versions up to v0.12 are listed in `changelog.md` only.
      have no autograd.)
    - `cyl_D1_n(n_max, z)`: D_n = J_n'/J_n of complex argument by downward recurrence
      from beyond the turning point (as the spherical D1).
+ - multilayer cylinders (F3): layer recursion of the admittances (m f'/f for E
+   parallel, f'/(m f) for E perpendicular), with f = J_n + Q H_n in each shell (Yang /
+   Peña-Pal structure with cylindrical functions). New special functions for complex
+   arguments, pure torch:
+   - Miller J_n(z) scaled by exp(i s z), s = sign(Im z), normalized with the
+     Jacobi-Anger sum exp(-i s z) = J_0 + 2 sum (-i s)^n J_n (no cancellation for any
+     complex z; ~1e-14 vs scipy up to Im z = 80);
+   - `cyl_DH_n`: D^H_n = H_n'/H_n, upward from D^H_0 of Steed's continued fraction
+     (|z| >= 2, depth 60) or the Neumann series of Y_0, Y_1 (|z| < 2);
+   - `cyl_jh_ratio_n`: `R_n = [J_n/H_n](z1) / [J_n/H_n](z2)` from R_0 (1/H_0 by the
+     Wronskian, no overflow) and an upward recurrence in D_n, D^H_n.
+   Validation: vs mpmath (200 digits) to 1e-15 for core-shell, 3- and 4-layer
+   cylinders, a 1.2 um Ag-like shell (Im z ~ 94), a 1 nm metal film and a 2 nm metal
+   core in an 800 nm Si cylinder (2e-13); treams to 1e-8; layers of one material
+   reproduce the homogeneous cylinder to 2e-16; gradcheck. 200 core-shell cylinders x
+   64 wavelengths: 0.24 s CPU, 0.06 s GPU. `mie_coefficients` returns `m` and
+   `x_layers` with a layer axis `(N_part, L, N_k0)`; `x` is the outer size parameter.
  - Y_n overflows for n >> x (thin and thick cylinders in one batch, and n_max ~ |m x|
    for high-index or metallic cylinders): `bessel_jy_real` caps |Y_n| at
    finfo.max**0.45 (zero gradient) instead of returning -inf, the coefficients there

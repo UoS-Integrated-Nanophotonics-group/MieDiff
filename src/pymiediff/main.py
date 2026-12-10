@@ -4,8 +4,7 @@ pymiediff.main
 ==============
 
 High‑level interface for a single spherical (core / multishell) particle,
-and for an infinitely long, homogeneous cylinder (:class:`Cylinder`; single
-material only, multilayer cylinders are not supported yet).
+and for an infinitely long (core-shell / multilayer) cylinder (:class:`Cylinder`).
 
 The module defines the :class:`Particle` class, which bundles core radius,
 shell(s) radius (optional), core/shells/environment materials and the device on
@@ -439,11 +438,9 @@ class Cylinder(Particle):
     ``par`` (incident E parallel to the axis) and ``perp`` (perpendicular),
     and their average.
 
-    Only **homogeneous** cylinders (a single material) are supported:
-    ``r_layers`` must have exactly one entry. Core-shell and multilayer
-    cylinders, near fields and oblique incidence are not implemented yet
-    (``NotImplementedError``). The argument is called ``r_layers`` only for
-    consistency with :class:`Particle`.
+    Homogeneous, core-shell and multilayer cylinders: as for spheres,
+    ``r_layers`` are the cumulative outer radii of the layers, from the core
+    outwards. Near fields and oblique incidence are not implemented yet.
 
     Examples
     --------
@@ -452,6 +449,7 @@ class Cylinder(Particle):
     >>> cs = c.get_cross_sections(2 * torch.pi / torch.linspace(500, 900, 5))
     >>> cs["q_sca_par"].shape
     torch.Size([5])
+    >>> cs_wire = pmd.Cylinder(r_layers=[60.0, 80.0], mat_layers=[3.5, 1.45])  # core-shell
     """
 
     def __init__(
@@ -467,13 +465,13 @@ class Cylinder(Particle):
         Parameters
         ----------
         r_layers : float, list or torch.Tensor
-            Cylinder radius (nm), exactly one entry: homogeneous cylinders
-            only, several layers raise ``NotImplementedError``.
+            Outer radii (nm) of the layers, cumulative, from the core
+            outwards; one entry for a homogeneous cylinder.
         eps_layers : list or torch.Tensor, optional
-            Permittivity of the single material, shape ``(1,)`` or ``(1, N_k0)``.
+            Permittivities of the layers, shape ``(L,)`` or ``(L, N_k0)``.
         mat_layers : list, optional
-            Exactly one material: a pymiediff material or a number (refractive
-            index).
+            One material per layer: pymiediff materials or numbers
+            (refractive indices).
         mat_env : material or number, default=1.0
             Medium (a number is the refractive index). Lossless only.
         device : str or torch.device, optional
@@ -486,16 +484,16 @@ class Cylinder(Particle):
             mat_env=mat_env,
             device=device,
         )
-        if int(self.r_layers.numel()) != 1:
-            raise NotImplementedError(
-                "Only homogeneous cylinders (one layer) are implemented so far."
-            )
 
     def __repr__(self):
-        out_str = "cylinder, infinitely long along y (on device: {})\n".format(self.device)
-        out_str += " - radius   = {}nm\n".format(self.r_layers.data)
+        kind = "homogeneous" if int(self.r_layers.numel()) == 1 else "multilayer"
+        out_str = "{} cylinder, infinitely long along y (on device: {})\n".format(
+            kind, self.device
+        )
+        out_str += " - layers   = {}\n".format(int(self.r_layers.numel()))
+        out_str += " - radii    = {}nm\n".format(self.r_layers.data)
         if self.mat_layers is not None:
-            out_str += " - material : {}\n".format(self.mat_layers[0].__name__)
+            out_str += " - materials: {}\n".format([m.__name__ for m in self.mat_layers])
         else:
             out_str += " - epsilon provided directly\n"
         out_str += " - environment    : {}\n".format(self.mat_env.__name__)

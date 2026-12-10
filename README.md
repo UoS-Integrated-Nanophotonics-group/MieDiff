@@ -3,7 +3,7 @@
 # pyMieDiff
 > pyTorch implementation of Mie theory
 
-pyMieDiff is a [Mie scattering](https://en.wikipedia.org/wiki/Mie_scattering) toolkit for layered (core-shell, multishell) spherical (nano-)particles and homogeneous (single-material) infinite cylinders in a homogeneous, isotropic environment. Multilayer cylinders are not supported yet. It is a pure [PyTorch](https://pytorch.org/) implementation of stable, logarithmic derivative based Mie series (following [Peña and Pal, CPC 180, 2348 (2009)](https://doi.org/10.1016/j.cpc.2009.07.010)). 
+pyMieDiff is a [Mie scattering](https://en.wikipedia.org/wiki/Mie_scattering) toolkit for layered (core-shell, multishell) spherical (nano-)particles and layered infinite cylinders in a homogeneous, isotropic environment. It is a pure [PyTorch](https://pytorch.org/) implementation of stable, logarithmic derivative based Mie series (following [Peña and Pal, CPC 180, 2348 (2009)](https://doi.org/10.1016/j.cpc.2009.07.010)). 
 The outstanding feature, compared to similar tools, is the general support of `torch`'s **automatic differentiation**, fully vectorization and full GPU compatibility.
 
 The source code is available on the [github repository](https://github.com/UoS-Integrated-Nanophotonics-group/MieDiff/). 
@@ -111,7 +111,7 @@ Note that GPU performance is heavily memory transfer bound, GPU starts to be of 
 List of features
 
 * multilayer spherical particles
-* infinitely long cylinders (2D Mie theory): homogeneous cylinders only (no core-shell / multilayer yet), normal incidence, far field only
+* infinitely long cylinders (2D Mie theory): homogeneous, core-shell and multilayer; normal incidence, far field (no near fields yet)
 * scattering and extinction cross sections
 * angular scattering
 * scattered and internal near-fields
