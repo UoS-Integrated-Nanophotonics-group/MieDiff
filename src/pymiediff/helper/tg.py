@@ -8,7 +8,10 @@ It provides:
 
 * Thin wrappers around the TorchGDM API for Mie‑theory based structures,
   exposing auto‑differentiable point‑polarizability (`StructAutodiffMieEffPola3D`)
-  and global‑polarizability‑matrix (`StructAutodiffMieGPM3D`) classes.
+  and global‑polarizability‑matrix (`StructAutodiffMieGPM3D`) classes for
+  spheres (`pymiediff.Particle`), and their 2D counterparts
+  (`StructAutodiffMieEffPola2D`, `StructAutodiffMieGPM2D`) for infinite
+  cylinders (`pymiediff.Cylinder`, axis along y as in torchgdm 2D).
 * Functions to compute Mie scattering coefficients (`mie_ab_sphere_3d_AD`) and to
   extract a full GPM model from a `pymiediff.Particle` (`extract_GPM_sphere_miediff`).
 * Helper routines for rotation matrices, plane‑wave configuration generation,
@@ -72,10 +75,26 @@ if _tg_available is None:
 
     StructAutodiffMieEffPola3D = _MissingDependency
     StructAutodiffMieGPM3D = _MissingDependency
+    StructAutodiffMieEffPola2D = _MissingDependency
+    StructAutodiffMieGPM2D = _MissingDependency
 
 else:
-    from torchgdm.constants import DTYPE_COMPLEX, DTYPE_FLOAT
     import torchgdm as tg
+    import torchgdm.constants as _tg_constants
+
+
+def _dtype_float():
+    """torchgdm's current real dtype (follows ``tg.set_precision``)."""
+    if hasattr(_tg_constants, "dtype_float"):
+        return _tg_constants.dtype_float()
+    return _tg_constants.DTYPE_FLOAT  # torchgdm < 0.64: fixed precision
+
+
+def _dtype_complex():
+    """torchgdm's current complex dtype (follows ``tg.set_precision``)."""
+    if hasattr(_tg_constants, "dtype_complex"):
+        return _tg_constants.dtype_complex()
+    return _tg_constants.DTYPE_COMPLEX
 
 
 # --- torchgdm compatibility -------------------------------------------------
@@ -280,7 +299,7 @@ def mie_ab_sphere_3d_AD(
     assert type(mie_particle) == pmd.Particle, "Requires pymiediff particle"
     device = mie_particle.device
 
-    wavelengths = torch.as_tensor(wavelengths, dtype=DTYPE_FLOAT, device=device)
+    wavelengths = torch.as_tensor(wavelengths, dtype=_dtype_float(), device=device)
     wavelengths = torch.atleast_1d(wavelengths)
     k0 = 2 * torch.pi / wavelengths
 
@@ -439,11 +458,11 @@ def _plane_wave_rotation(inc_angle, inc_plane, polarization, device):
     The native near-field backend corresponds to a +z-propagating plane wave
     with electric field along +x, i.e. a ``yz``-plane ``s`` polarization.
     """
-    angle = torch.as_tensor(inc_angle, dtype=DTYPE_FLOAT, device=device)
+    angle = torch.as_tensor(inc_angle, dtype=_dtype_float(), device=device)
     sin_a = torch.sin(angle)
     cos_a = torch.cos(angle)
-    zero = torch.zeros((), dtype=DTYPE_FLOAT, device=device)
-    one = torch.ones((), dtype=DTYPE_FLOAT, device=device)
+    zero = torch.zeros((), dtype=_dtype_float(), device=device)
+    one = torch.ones((), dtype=_dtype_float(), device=device)
 
     if inc_plane == "yz":
         k_dir = torch.stack([zero, sin_a, cos_a])
@@ -671,7 +690,7 @@ def extract_GPM_sphere_miediff(
     assert type(mie_particle) == pmd.Particle, "Requires pymiediff particle"
     device = mie_particle.device
 
-    wavelengths = torch.as_tensor(wavelengths, dtype=DTYPE_FLOAT, device=device)
+    wavelengths = torch.as_tensor(wavelengths, dtype=_dtype_float(), device=device)
     wavelengths = torch.atleast_1d(wavelengths)
     k0 = 2 * torch.pi / wavelengths
 
@@ -713,8 +732,8 @@ def extract_GPM_sphere_miediff(
             device=mie_particle.device,
         )["r_probe"]
 
-    r_probe = torch.as_tensor(r_probe, dtype=DTYPE_FLOAT, device=device)
-    r_gpm = torch.as_tensor(r_gpm, dtype=DTYPE_FLOAT, device=device)
+    r_probe = torch.as_tensor(r_probe, dtype=_dtype_float(), device=device)
+    r_gpm = torch.as_tensor(r_gpm, dtype=_dtype_float(), device=device)
 
     # --- setup illumination sources (plane waves)
     if verbose:
@@ -752,10 +771,10 @@ def extract_GPM_sphere_miediff(
         # - optimize GPM
         gpm_dict = extract_gpm_from_fields(
             wavelength=wavelengths[i_wl],
-            efields_sca=e_sca[i_wl].to(dtype=DTYPE_COMPLEX).contiguous(),
-            hfields_sca=h_sca[i_wl].to(dtype=DTYPE_COMPLEX).contiguous(),
-            efields_inc=e_inc[i_wl].to(dtype=DTYPE_COMPLEX).contiguous(),
-            hfields_inc=h_inc[i_wl].to(dtype=DTYPE_COMPLEX).contiguous(),
+            efields_sca=e_sca[i_wl].to(dtype=_dtype_complex()).contiguous(),
+            hfields_sca=h_sca[i_wl].to(dtype=_dtype_complex()).contiguous(),
+            efields_inc=e_inc[i_wl].to(dtype=_dtype_complex()).contiguous(),
+            hfields_inc=h_inc[i_wl].to(dtype=_dtype_complex()).contiguous(),
             r_probe=r_probe,
             r_gpm=r_gpm,
             environment=env_3d,
@@ -767,7 +786,7 @@ def extract_GPM_sphere_miediff(
         results.append(gpm_dict["GPM"])
 
     # --- gather and return results
-    GPM_N6xN6 = torch.stack(results, dim=0).to(dtype=DTYPE_COMPLEX, device=device)
+    GPM_N6xN6 = torch.stack(results, dim=0).to(dtype=_dtype_complex(), device=device)
 
     # dummy sphere geometry
     from torchgdm.struct.struct3d import sphere
@@ -779,7 +798,7 @@ def extract_GPM_sphere_miediff(
         step=_step_dummy_sphere,
         z_offset=0,
     )
-    _geo_dummy = torch.as_tensor(_geo_dummy, dtype=DTYPE_FLOAT, device=device)
+    _geo_dummy = torch.as_tensor(_geo_dummy, dtype=_dtype_float(), device=device)
 
     env_3d.set_device(device)
 
@@ -790,7 +809,7 @@ def extract_GPM_sphere_miediff(
         # additional metadata
         full_geometry=_geo_dummy,
         n_gpm_dp=len(r_gpm),
-        r0=torch.as_tensor([0, 0, 0], dtype=DTYPE_FLOAT, device=device),
+        r0=torch.as_tensor([0, 0, 0], dtype=_dtype_float(), device=device),
         enclosing_radius=r_enclosing,
         k0_spectrum=2 * torch.pi / wavelengths,
         environment=env_3d,
@@ -803,13 +822,311 @@ def extract_GPM_sphere_miediff(
     return dict_gpm
 
 
+# ------------- 2D: infinite cylinders (pymiediff.Cylinder) -------------
+def _cylinder_env_2d(cylinder, wavelengths, n_env, device):
+    """Permittivity and torchgdm 2D environment of a cylinder's (lossless) medium."""
+    from torchgdm.env import EnvHomogeneous2D
+
+    eps_env = _get_env_eps(cylinder, wavelengths, device)
+    assert torch.all(eps_env == eps_env[0]), "dispersive environment not supported yet"
+    eps0 = float(torch.as_tensor(eps_env[0]).real)
+    if n_env is not None:
+        assert abs(eps0 - float(n_env) ** 2) < 1e-6 * max(1.0, eps0), (
+            "`n_env` differs from the cylinder's environment"
+        )
+    return eps0, EnvHomogeneous2D(env_material=eps0, device=device)
+
+
+def mie_ab_cylinder_2d_AD(
+    cylinder,
+    wavelengths: torch.Tensor,
+    n_env=None,
+    n_max=2,
+    as_dict=False,
+):
+    """Mie coefficients of a ``pymiediff.Cylinder`` in torchgdm's 2D layout (autodiff).
+
+    torchgdm's convention (:func:`torchgdm.tools.mie.mie_ab_cylinder_2d`):
+    ``a_n`` belongs to the incident E along the axis (pymiediff ``b_n``,
+    ``par``), ``b_n`` to E perpendicular to it (pymiediff ``a_n``,
+    ``perp``); orders ``n = 0..n_max`` on the last axis.
+
+    Parameters
+    ----------
+    cylinder : pymiediff.Cylinder
+        Cylinder (axis along y).
+    wavelengths : torch.Tensor
+        Wavelengths in nm.
+    n_env : float, optional
+        Refractive index of the medium; must match the cylinder's.
+    n_max : int, default=2
+        Maximum order.
+    as_dict : bool, default=False
+        Also return the environment and metadata.
+
+    Returns
+    -------
+    tuple or dict
+        ``(a_n, b_n)``, each ``(N_wavelengths, n_max + 1)``, or a dict with
+        ``a_n``, ``b_n``, ``environment``, ``n_env``, ``device``,
+        ``r_enclosing`` and ``wavelengths``.
+    """
+    assert isinstance(cylinder, pmd.Cylinder), "Requires a pymiediff.Cylinder"
+    device = cylinder.device
+    wavelengths = torch.atleast_1d(torch.as_tensor(wavelengths, dtype=_dtype_float(), device=device))
+    k0 = 2 * torch.pi / wavelengths
+    eps0, env_2d = _cylinder_env_2d(cylinder, wavelengths, n_env, device)
+
+    mc = pmd.cylinder.mie_coefficients(
+        k0, cylinder.r_layers, cylinder.get_material_permittivities(k0)[0], eps0, n_max=n_max
+    )
+    a_tg = mc["b_n"][:, 0].moveaxis(0, 1)  # E along the axis: (N_wl, n)
+    b_tg = mc["a_n"][:, 0].moveaxis(0, 1)  # E perpendicular
+    if as_dict:
+        return dict(
+            a_n=a_tg,
+            b_n=b_tg,
+            environment=env_2d,
+            n_env=eps0**0.5,
+            device=device,
+            r_enclosing=cylinder.r_layers[-1].detach(),  # geometry metadata
+            wavelengths=wavelengths,
+        )
+    return a_tg, b_tg
+
+
+def _rotation_y(alpha, dtype=torch.float64, device="cpu"):
+    """Rotation about y taking +z to ``(-sin a, 0, cos a)`` (and +x to ``(cos a, 0, sin a)``).
+
+    Same angle convention as torchgdm's ``PlaneWave(inc_angle=a)``.
+    """
+    a = torch.as_tensor(alpha, dtype=dtype, device=device)
+    c, s_ = torch.cos(a), torch.sin(a)
+    z, o = torch.zeros_like(a), torch.ones_like(a)
+    return torch.stack(
+        [torch.stack([c, z, -s_]), torch.stack([z, o, z]), torch.stack([s_, z, c])]
+    )
+
+
+def _eval_mie_cylinder_all_configs(cylinder, angles, k0, r_probe, r_gpm, n_max=None,
+                                   chunk_size=None):
+    """Scattered fields (probes) and incident fields (GPM positions) of all illuminations.
+
+    Plane waves in the xz plane, incidence direction ``(-sin a, 0, cos a)``
+    (torchgdm's ``inc_angle=a``), for
+    every angle both polarizations: first E along the axis (y, torchgdm
+    ``s``), then E in the xz plane (``R(a) x``). One near-field call for all
+    of them: the probe positions are rotated instead of the source.
+
+    Returns
+    -------
+    tuple of torch.Tensor
+        ``(E_sca, H_sca, E_inc, H_inc)``; scattered ``(N_k0, N_conf, N_probe, 3)``,
+        incident ``(N_k0, N_conf, N_gpm, 3)``, ``N_conf = 2 N_angles``.
+    """
+    device = cylinder.device
+    k0 = k0.to(torch.float64)
+    r_probe = r_probe.to(torch.float64)
+    r_gpm = r_gpm.to(torch.float64)
+    rots = torch.stack([_rotation_y(a, device=device) for a in angles])  # (A, 3, 3)
+    n_ang, n_probe = len(angles), len(r_probe)
+
+    # native problem (wave along +z) at R^T r
+    r_native = torch.einsum("cji,pj->cpi", rots, r_probe).reshape(-1, 3)
+    eps_layers, eps_env = cylinder.get_material_permittivities(k0)
+    nf = pmd.cylinder.nearfields(
+        k0, r_native, cylinder.r_layers, eps_layers, eps_env, n_max=n_max,
+        chunk_size=chunk_size,
+    )
+    rot_c = rots.to(nf["E_s_par"].dtype)
+
+    def back(f):  # (1, Nk, A*P, 3) -> rotated fields (Nk, A, P, 3)
+        f = f[0].reshape(len(k0), n_ang, n_probe, 3)
+        return torch.einsum("cij,kcpj->kcpi", rot_c, f)
+
+    def per_conf(f_par, f_perp):  # (Nk, A, ...) x2 -> (Nk, 2A, ...): par, perp per angle
+        return torch.stack([f_par, f_perp], dim=2).reshape(f_par.shape[0], 2 * n_ang, *f_par.shape[2:])
+
+    e_sca = per_conf(back(nf["E_s_par"]), back(nf["E_s_perp"]))
+    h_sca = per_conf(back(nf["H_s_par"]), back(nf["H_s_perp"]))
+
+    # incident plane waves at r_gpm (native: par E = y, H = -n x; perp E = x, H = n y)
+    n_env = torch.as_tensor(eps_env, device=device).flatten()[0].real.to(torch.float64) ** 0.5
+    k = (k0 * n_env).to(rot_c.dtype)
+    kr = torch.einsum("gi,ci->cg", r_gpm, rots[..., 2])  # k_dir = R z
+    phase = torch.exp(1j * k.view(-1, 1, 1) * kr.unsqueeze(0)).unsqueeze(-1)  # (Nk, A, G, 1)
+    ex, ey = rot_c[:, :, 0], rot_c[:, :, 1]  # R x, R y = y: (A, 3)
+    e_inc = per_conf(phase * ey.view(1, n_ang, 1, 3), phase * ex.view(1, n_ang, 1, 3))
+    h_inc = per_conf(-n_env * phase * ex.view(1, n_ang, 1, 3), n_env * phase * ey.view(1, n_ang, 1, 3))
+    return e_sca, h_sca, e_inc, h_inc
+
+
+def extract_GPM_cylinder_miediff(
+    cylinder,
+    wavelengths,
+    r_gpm,
+    r_probe=None,
+    n_src_pw_angles=36,
+    r_probe_add=30.0,  # nm
+    n_probe=100,
+    n_env=None,
+    n_max=None,
+    chunk_size=None,
+    verbose=True,
+    progress_bar=True,
+    **kwargs,
+):
+    """Extract a 2D GPM model of an infinite cylinder from ``pymiediff`` near fields.
+
+    Illuminates the cylinder (axis along y, as in torchgdm 2D) with plane
+    waves at ``n_src_pw_angles`` directions in the xz plane, each with E
+    along the axis and E in the xz plane, and fits the polarizability matrix
+    of line-dipole pairs at ``r_gpm`` to the scattered fields at ``r_probe``
+    (torchgdm's ``extract_gpm_from_fields`` in a 2D environment). All fields
+    come from one differentiable near-field evaluation, so the GPM carries
+    gradients with respect to the cylinder parameters.
+
+    Parameters
+    ----------
+    cylinder : pymiediff.Cylinder
+        Source cylinder.
+    wavelengths : torch.Tensor
+        Wavelengths in nm.
+    r_gpm : int or torch.Tensor
+        Positions ``(N, 3)`` of the line-dipole pairs (y = 0), or their number:
+        quasi-random points in the cross section (as torchgdm's T-matrix
+        extraction), within 0.65 of the outer radius.
+    r_probe : torch.Tensor, optional
+        Probe positions ``(N, 3)`` (y = 0) outside the cylinder. Default:
+        ``n_probe`` points on a circle ``r_probe_add`` nm outside.
+    n_src_pw_angles : int, default=36
+        Number of plane-wave directions (two polarizations each).
+    r_probe_add : float, default=30
+        Distance of the automatic probe circle to the surface, nm.
+    n_probe : int, default=100
+        Number of automatic probe positions.
+    n_env : float, optional
+        Refractive index of the medium; must match the cylinder's.
+    n_max : int, optional
+        Truncation order of the near fields.
+    chunk_size : int, optional
+        Positions per near-field block.
+    verbose, progress_bar : bool, default=True
+        Progress output.
+    **kwargs
+        Forwarded to torchgdm's ``extract_gpm_from_fields``. As for spheres,
+        the unconstrained (differentiable) fit is the default
+        (``passivity="none", reciprocal=False``).
+
+    Returns
+    -------
+    dict
+        GPM dictionary for :class:`torchgdm.struct2d.StructGPM2D`.
+    """
+    extract_gpm_from_fields = _import_gpm_tool("extract_gpm_from_fields")
+    kwargs = _gpm_fit_defaults_autodiff(extract_gpm_from_fields, kwargs)
+
+    assert isinstance(cylinder, pmd.Cylinder), "Requires a pymiediff.Cylinder"
+    device = cylinder.device
+    wavelengths = torch.atleast_1d(torch.as_tensor(wavelengths, dtype=_dtype_float(), device=device))
+    k0 = 2 * torch.pi / wavelengths
+    _, env_2d = _cylinder_env_2d(cylinder, wavelengths, n_env, device)
+    r_enclosing = cylinder.r_layers[-1].detach()  # geometry metadata
+    r_enc = float(r_enclosing)
+
+    if verbose:
+        t0 = time.time()
+        print("Extracting 2D GPM model via pymiediff near-field eval...")
+
+    if r_gpm is None:
+        r_gpm = 12
+    if type(r_gpm) in (int, float):
+        from scipy.stats import qmc
+
+        pts = qmc.Halton(d=2, scramble=False).random(n=int(r_gpm))
+        pts /= np.max(np.linalg.norm(pts, axis=1)) + 0.0001
+        pts -= np.mean(pts, axis=0)
+        pts *= 0.65 * (r_enc * 2.0)
+        r_gpm = np.insert(pts, 1, values=0, axis=1)  # torchgdm 2D: y = 0
+    if r_probe is None:
+        phi = torch.linspace(0, 2 * torch.pi, int(n_probe) + 1, device=device)[:-1]
+        rho = r_enc + float(r_probe_add)
+        r_probe = torch.stack([rho * torch.sin(phi), 0 * phi, rho * torch.cos(phi)], dim=-1)
+    r_probe = torch.as_tensor(r_probe, dtype=_dtype_float(), device=device)
+    r_gpm = torch.as_tensor(r_gpm, dtype=_dtype_float(), device=device)
+
+    angles = torch.linspace(0, 2 * torch.pi, int(n_src_pw_angles) + 1)[:-1]
+    e_sca, h_sca, e_inc, h_inc = _eval_mie_cylinder_all_configs(
+        cylinder, angles, k0, r_probe, r_gpm, n_max=n_max, chunk_size=chunk_size
+    )
+
+    # normalize each (wavelength, illumination) by its largest field value
+    def _amax(f):
+        return f.detach().abs().amax(dim=(-2, -1))
+
+    norm = torch.stack([_amax(f) for f in (e_sca, h_sca, e_inc, h_inc)]).amax(0)
+    norm = norm.clamp_min(1e-30).unsqueeze(-1).unsqueeze(-1)
+    e_sca, h_sca, e_inc, h_inc = (f / norm for f in (e_sca, h_sca, e_inc, h_inc))
+
+    results = []
+    for i_wl in tg.tqdm(range(len(k0)), progress_bar=progress_bar, title="2D GPM extraction"):
+        gpm_dict = extract_gpm_from_fields(
+            wavelength=wavelengths[i_wl],
+            efields_sca=e_sca[i_wl].to(dtype=_dtype_complex()).contiguous(),
+            hfields_sca=h_sca[i_wl].to(dtype=_dtype_complex()).contiguous(),
+            efields_inc=e_inc[i_wl].to(dtype=_dtype_complex()).contiguous(),
+            hfields_inc=h_inc[i_wl].to(dtype=_dtype_complex()).contiguous(),
+            r_probe=r_probe,
+            r_gpm=r_gpm,
+            environment=env_2d,
+            device=device,
+            verbose=False,
+            return_all_results=True,
+            **kwargs,
+        )
+        results.append(gpm_dict["GPM"])
+    GPM_N6xN6 = torch.stack(results, dim=0).to(dtype=_dtype_complex(), device=device)
+
+    # outline of the cross section (metadata for plots)
+    step = r_enc / 7
+    geo = tg.struct2d.discretizer_square(*tg.struct2d.circle(r=r_enc / step), step=step, z_offset=0)
+    geo = torch.as_tensor(geo, dtype=_dtype_float(), device=device)
+
+    env_2d.set_device(device)
+    dict_gpm = dict(
+        r_gpm=r_gpm,
+        GPM_N6xN6=GPM_N6xN6,
+        wavelengths=wavelengths,
+        full_geometry=geo,
+        n_gpm_dp=len(r_gpm),
+        r0=torch.as_tensor([0, 0, 0], dtype=_dtype_float(), device=device),
+        enclosing_radius=r_enclosing,
+        k0_spectrum=k0,
+        environment=env_2d,
+        extraction_r_probe=r_probe,
+        mie_particle=cylinder,
+    )
+    if verbose:
+        print("Done in {:.2}s.".format(time.time() - t0))
+    return dict_gpm
+
+
 def combine_gpm_structures_autodiff(structures, environment=None, device=None):
     """Combine autodiff-capable GPM structures without in-place modification.
 
     This avoids inplace concatenation in torchgdm's `combine`, which can break
-    autograd when structure parameters require gradients.
+    autograd when structure parameters require gradients. Works for 3D
+    (``StructGPM3D``) and 2D (``StructGPM2D``) structures; all must have the
+    same dimension.
     """
     from torchgdm.struct.struct3d.gpm3d import StructGPM3D
+
+    struct_cls = StructGPM3D
+    gpm_2d = getattr(getattr(tg, "struct2d", None), "StructGPM2D", None)
+    if gpm_2d is not None and structures and isinstance(structures[0], gpm_2d):
+        struct_cls = gpm_2d
+    if any(not isinstance(s, struct_cls) for s in structures):
+        raise ValueError("`structures` must all be {}.".format(struct_cls.__name__))
 
     if not structures:
         raise ValueError("`structures` must contain at least one structure.")
@@ -829,7 +1146,7 @@ def combine_gpm_structures_autodiff(structures, environment=None, device=None):
     if device is None:
         device = structures[0].device
 
-    return StructGPM3D(
+    return struct_cls(
         positions=positions,
         gpm_dicts=gpm_dicts,
         environment=environment,
@@ -966,11 +1283,10 @@ def patch_torchgdm_autodiff():
         report["_get_full_Gdotalpha"].append(cls_name)
 
     def _zero_fill_nonpolarizable_fields_no_inplace(self, sim, field_at_polarizable):
-        from torchgdm.constants import DTYPE_COMPLEX
 
         fields_full = torch.zeros(
             (len(sim.illumination_fields), len(sim.get_all_positions()), 6),
-            dtype=DTYPE_COMPLEX,
+            dtype=_dtype_complex(),
             device=self.device,
         )
 
@@ -1101,7 +1417,7 @@ if _tg_available is not None:
 
             # tensor conversion
             wavelengths = torch.as_tensor(
-                wavelengths, dtype=DTYPE_FLOAT, device=self.device
+                wavelengths, dtype=_dtype_float(), device=self.device
             )
             wavelengths = torch.atleast_1d(wavelengths)
             k0 = 2 * torch.pi / wavelengths
@@ -1150,7 +1466,7 @@ if _tg_available is not None:
 
             # populate 6x6 polarizabilities for all wavelengths
             alpha_6x6 = torch.zeros(
-                (len(wavelengths), 6, 6), dtype=DTYPE_COMPLEX, device=self.device
+                (len(wavelengths), 6, 6), dtype=_dtype_complex(), device=self.device
             )
             alpha_6x6[:, torch.arange(3), torch.arange(3)] += a_pE.unsqueeze(1)
             alpha_6x6[:, torch.arange(3, 6), torch.arange(3, 6)] += a_mH.unsqueeze(1)
@@ -1158,10 +1474,10 @@ if _tg_available is not None:
             # set center of mass
             if r0 is None:
                 r0 = torch.as_tensor(
-                    [0.0, 0.0, 0.0], dtype=DTYPE_FLOAT, device=self.device
+                    [0.0, 0.0, 0.0], dtype=_dtype_float(), device=self.device
                 )
             else:
-                r0 = torch.as_tensor(r0, dtype=DTYPE_FLOAT, device=self.device)
+                r0 = torch.as_tensor(r0, dtype=_dtype_float(), device=self.device)
                 r0 = r0.squeeze()
                 assert len(r0) == 3
 
@@ -1290,13 +1606,212 @@ if _tg_available is not None:
             # set center of mass
             if r0 is None:
                 r0 = torch.as_tensor(
-                    [0.0, 0.0, 0.0], dtype=DTYPE_FLOAT, device=self.device
+                    [0.0, 0.0, 0.0], dtype=_dtype_float(), device=self.device
                 )
             else:
-                r0 = torch.as_tensor(r0, dtype=DTYPE_FLOAT, device=self.device)
+                r0 = torch.as_tensor(r0, dtype=_dtype_float(), device=self.device)
                 r0 = r0.squeeze()
                 assert len(r0) == 3
 
+            super().__init__(positions=r0, gpm_dicts=[gpm_dict], device=self.device)
+
+
+# ---  torchgdm 2D structure classes (infinite cylinders, axis along y)
+if _tg_available is not None:
+
+    class StructAutodiffMieEffPola2D(tg.struct2d.StructEffPola2D):
+        """TorchGDM line-dipole (2D) model of a ``pymiediff.Cylinder``, with autodiff.
+
+        One electric and one magnetic line-dipole pair at ``r0`` from the
+        orders 0 and 1 of the pymiediff Mie coefficients, the same model as
+        torchgdm's :class:`torchgdm.struct2d.StructMieCylinderEffPola2D` but
+        differentiable with respect to the cylinder parameters (radii,
+        permittivities) and for any number of layers without `treams`.
+        """
+
+        __name__ = "Mie-theory cylinder line-dipole polarizability (2D), autodiff"
+
+        def __init__(
+            self,
+            cylinder,
+            wavelengths: torch.Tensor,
+            n_env=None,
+            r0: torch.Tensor = None,
+            quadrupol_tol=0.15,
+            verbose=True,
+        ):
+            """Build the line-dipole model.
+
+            Parameters
+            ----------
+            cylinder : pymiediff.Cylinder
+                The cylinder (axis along y).
+            wavelengths : torch.Tensor
+                Wavelengths in nm.
+            n_env : float, optional
+                Refractive index of the medium; must match the cylinder's.
+            r0 : torch.Tensor, optional
+                Position ``(x, 0, z)`` of the line dipoles; default origin.
+            quadrupol_tol : float, default=0.15
+                Warn at wavelengths where an order-2 coefficient exceeds this
+                (the dipole model misses it).
+            verbose : bool, default=True
+                Print progress information.
+
+            Notes
+            -----
+            With torchgdm's coefficients ``a_n`` (E along the axis) and
+            ``b_n`` (E perpendicular) and ``k0`` the vacuum wavenumber,
+            ``alpha_E,y = i a_0 / (pi k0^2)``, ``alpha_E,xz = 2i b_1 / (pi
+            k0^2)``, ``alpha_H,xz = 2i b_0 / (pi k0^2 n^2)``, ``alpha_H,y = i
+            a_1 / (pi k0^2 n^2)`` (as torchgdm; at normal incidence
+            ``b_0 = a_1`` of pymiediff, so the magnetic terms may be read
+            either way).
+            """
+            assert isinstance(cylinder, pmd.Cylinder), "Requires a pymiediff.Cylinder"
+            self.device = cylinder.device
+            if verbose:
+                t0 = time.time()
+                print("Extracting 2D line-dipole model from pymiediff...")
+            wavelengths = torch.atleast_1d(
+                torch.as_tensor(wavelengths, dtype=_dtype_float(), device=self.device)
+            )
+            k0 = 2 * torch.pi / wavelengths
+            mie = mie_ab_cylinder_2d_AD(cylinder, wavelengths, n_env=n_env, n_max=2, as_dict=True)
+            a_n, b_n, n_env = mie["a_n"], mie["b_n"], mie["n_env"]
+
+            for coef, kind in ((a_n, "E along the axis"), (b_n, "E perpendicular")):
+                bad = wavelengths[coef[:, 2].detach().abs().to("cpu") > quadrupol_tol]
+                if len(bad) > 0:
+                    warnings.warn(
+                        "Mie series ({}): {} wavelengths with significant order-2 "
+                        "(quadrupole) contribution: {} nm".format(
+                            kind, len(bad), [round(float(w), 1) for w in bad]
+                        )
+                    )
+
+            k0c = k0.to(a_n.dtype)
+            alpha_6x6 = torch.zeros((len(wavelengths), 6, 6), dtype=_dtype_complex(), device=self.device)
+            alpha_6x6[:, 1, 1] = (1j / torch.pi * a_n[:, 0] / k0c**2).to(_dtype_complex())
+            a_mH_xz = (2j / torch.pi * b_n[:, 0] / k0c**2 / n_env**2).to(_dtype_complex())
+            alpha_6x6[:, 3, 3] = a_mH_xz
+            alpha_6x6[:, 5, 5] = a_mH_xz
+            a_pE_xz = (2j / torch.pi * b_n[:, 1] / k0c**2).to(_dtype_complex())
+            alpha_6x6[:, 0, 0] = a_pE_xz
+            alpha_6x6[:, 2, 2] = a_pE_xz
+            alpha_6x6[:, 4, 4] = (1j / torch.pi * a_n[:, 1] / k0c**2 / n_env**2).to(_dtype_complex())
+
+            if r0 is None:
+                r0 = torch.zeros(3, dtype=_dtype_float(), device=self.device)
+            r0 = torch.as_tensor(r0, dtype=_dtype_float(), device=self.device).squeeze()
+            assert len(r0) == 3
+            alpha_dict = dict(
+                r0=r0, r0_MD=r0, r0_ED=r0,
+                alpha_6x6=alpha_6x6,
+                wavelengths=wavelengths,
+                enclosing_radius=mie["r_enclosing"],
+                k0_spectrum=k0,
+                environment=mie["environment"],
+            )
+            super().__init__(positions=r0, alpha_dicts=[alpha_dict], device=self.device)
+            if verbose:
+                print("Done in {:.2}s.".format(time.time() - t0))
+
+    class StructAutodiffMieGPM2D(tg.struct2d.StructGPM2D):
+        """Autodiff-capable TorchGDM 2D GPM structure from a ``pymiediff.Cylinder``.
+
+        The global polarizability matrix of line-dipole pairs, fitted to the
+        near fields of plane waves at many directions in the xz plane
+        (:func:`extract_GPM_cylinder_miediff`). Valid for any size and any
+        number of layers; it carries gradients with respect to the cylinder
+        parameters.
+        """
+
+        __name__ = "Autodiff-Mie based GPM (2D) structure class"
+
+        def __init__(
+            self,
+            cylinder,
+            wavelengths: torch.Tensor = None,
+            r_gpm=None,
+            r_probe: torch.Tensor = None,
+            n_src_pw_angles: int = 36,
+            r_probe_add: float = 30.0,
+            n_env: float = None,
+            n_max: int = None,
+            r0: torch.Tensor = None,
+            device: torch.device = None,
+            verbose=True,
+            progress_bar=True,
+            **kwargs,
+        ):
+            """Build a 2D GPM structure from a ``pymiediff.Cylinder``.
+
+            Parameters
+            ----------
+            cylinder : pymiediff.Cylinder
+                The cylinder (axis along y).
+            wavelengths : torch.Tensor
+                Wavelengths in nm.
+            r_gpm : int or torch.Tensor
+                Line-dipole positions ``(N, 3)`` (y = 0) or their number.
+            r_probe : torch.Tensor, optional
+                Probe positions for the fit.
+            n_src_pw_angles : int, default=36
+                Number of plane-wave directions.
+            r_probe_add : float, default=30
+                Distance of the automatic probe circle to the surface, nm.
+            n_env : float, optional
+                Refractive index of the medium; must match the cylinder's.
+            n_max : int, optional
+                Truncation order of the near fields.
+            r0 : torch.Tensor, optional
+                Position of the structure; default origin.
+            device : torch.device, optional
+                Target device.
+            verbose, progress_bar : bool, default=True
+                Progress output.
+            **kwargs
+                Forwarded to :func:`extract_GPM_cylinder_miediff`.
+
+            Notes
+            -----
+            As :class:`StructAutodiffMieGPM3D`: if the first argument is not
+            a ``pymiediff.Cylinder`` (torchgdm re-creating the structure in
+            ``copy``), the arguments go to ``StructGPM2D`` unchanged.
+            """
+            if not isinstance(cylinder, pmd.Cylinder):
+                base_kwargs = dict(kwargs)
+                if device is not None:
+                    base_kwargs["device"] = device
+                base_params = inspect.signature(tg.struct2d.StructGPM2D.__init__).parameters
+                if "progress_bar" in base_params:
+                    base_kwargs["progress_bar"] = progress_bar
+                tg.struct2d.StructGPM2D.__init__(self, cylinder, wavelengths, **base_kwargs)
+                return
+            if wavelengths is None or r_gpm is None:
+                raise TypeError("StructAutodiffMieGPM2D requires `wavelengths` and `r_gpm`.")
+            if device is not None:
+                cylinder.set_device(device)
+            self.device = cylinder.device
+
+            gpm_dict = extract_GPM_cylinder_miediff(
+                cylinder=cylinder,
+                wavelengths=wavelengths,
+                r_gpm=r_gpm,
+                r_probe=r_probe,
+                n_src_pw_angles=n_src_pw_angles,
+                r_probe_add=r_probe_add,
+                n_env=n_env,
+                n_max=n_max,
+                verbose=verbose,
+                progress_bar=progress_bar,
+                **kwargs,
+            )
+            if r0 is None:
+                r0 = torch.zeros(3, dtype=_dtype_float(), device=self.device)
+            r0 = torch.as_tensor(r0, dtype=_dtype_float(), device=self.device).squeeze()
+            assert len(r0) == 3
             super().__init__(positions=r0, gpm_dicts=[gpm_dict], device=self.device)
 
 
@@ -1363,7 +1878,7 @@ if __name__ == "__main__":
     nf_mie = part.get_nearfields(k0=k0[idx_wl], r_probe=r_probe, backend="torch")
 
     # multiple particles + AD
-    r_core_ad = torch.tensor(r_core, dtype=DTYPE_FLOAT)
+    r_core_ad = torch.tensor(r_core, dtype=_dtype_float())
     r_core_ad.requires_grad = True
 
     p_ad = pmd.Particle(

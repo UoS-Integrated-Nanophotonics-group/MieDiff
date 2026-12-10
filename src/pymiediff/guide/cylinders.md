@@ -7,7 +7,9 @@ incidence). Everything is differentiable, batched and GPU capable, as for sphere
 
 Layers work as for spheres: `r_layers` are the **cumulative outer radii** from
 the core outwards, one material per layer. Near fields inside and outside:
-`get_nearfields`. Not available yet: oblique incidence.
+`get_nearfields`. Several coupled cylinders, cylinders on a substrate or next to
+other structures: convert to torchgdm 2D models (topic `torchgdm`, section
+"Infinite cylinders (2D)"). Not available yet: oblique incidence.
 
 ```python
 import torch

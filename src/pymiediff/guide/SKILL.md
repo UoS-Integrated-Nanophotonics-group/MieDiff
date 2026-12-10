@@ -50,8 +50,9 @@ source.
   length, efficiencies relative to the diameter 2r, two polarizations (`_par`: E
   along the axis, `_perp`), orders start at n = 0. Near fields: axis = y, wave
   along +z, keys `E_t_par`, `H_t_perp`, ...
-- Several particles, substrates: convert to torchgdm models (topic `torchgdm`); do
-  not superpose single-particle Mie fields.
+- Several particles, substrates: convert to torchgdm models (topic `torchgdm`);
+  cylinders to torchgdm 2D models (`StructAutodiffMieEffPola2D` / `...GPM2D`, same
+  topic). Do not superpose single-particle Mie fields.
 
 ## Verify before you answer
 

@@ -98,6 +98,52 @@ Versions up to v0.12 are listed in `changelog.md` only.
  - offline guide: new topic `cylinders`; overview and skill mention cylinders. Gallery
    example `ex_12_cylinders` (spectra, orders, angular patterns, radius gradient).
 
+### Added - cylinders in torchgdm 2D (roadmap phase F4b)
+
+ - `pmd.helper.tg.StructAutodiffMieEffPola2D(cylinder, wavelengths)`: torchgdm
+   `StructEffPola2D` with the diagonal line-dipole tensor of torchgdm's
+   `StructMieCylinderEffPola2D` (alpha_E,y = i b_0 / (pi k0^2), alpha_E,xz = 2i a_1 /
+   (pi k0^2), alpha_H,xz = 2i a_0 / (pi k0^2 n^2), alpha_H,y = i b_1 / (pi k0^2 n^2) in
+   pymiediff naming), from `pmd.cylinder.mie_coefficients`: differentiable and for any
+   number of layers. Warns where an order-2 coefficient exceeds 0.15. Agrees with
+   torchgdm's class to 1e-7 (float32).
+ - `pmd.helper.tg.StructAutodiffMieGPM2D(cylinder, wavelengths, r_gpm)` and
+   `extract_GPM_cylinder_miediff`: 2D GPM fitted with torchgdm's
+   `extract_gpm_from_fields` (2D environment) to pymiediff near fields of plane waves at
+   `n_src_pw_angles=36` directions in the xz plane, both polarizations (72
+   illuminations), at `n_probe=100` probes on a circle 30 nm outside the cylinder. All
+   fields come from one `cylinder.nearfields` call (probe positions rotated instead of
+   the source). Integer `r_gpm`: Halton points in the cross section as torchgdm's
+   T-matrix extraction. Unconstrained, differentiable fit as for spheres. `copy()`
+   (torchgdm re-creating the structure) passes the arguments to `StructGPM2D`.
+ - `pmd.helper.tg.mie_ab_cylinder_2d_AD`: coefficients in torchgdm's layout (torchgdm
+   `a_n` = pymiediff `b_n`, E along the axis; `b_n` = `a_n`). Equal to torchgdm's scipy
+   backend to 5e-7 (its float32).
+ - `combine_gpm_structures_autodiff` also combines 2D GPM structures.
+ - offline guide topic `torchgdm`: section "Infinite cylinders (2D)" (conventions:
+   torchgdm `e0s` = `par`, incidence along +z = `inc_angle=0`, swapped coefficient names; the GPM fit samples incidence directions with torchgdm's `inc_angle` convention); gallery example
+   `ex_13_cylinders_torchgdm` (single wire vs Mie, dimer spectra and near field, gradient
+   vs finite differences).
+ - Validation (`tests/test_tg_classes.py`, `TestTorchGDM2DCylinders`): GPM cross sections
+   (both polarizations, Au-like core / dielectric shell, r = 130 nm) within 3e-4 of
+   pymiediff for r_gpm = 8 (homogeneous r = 120 nm, r_gpm = 5: 7e-3; the single line
+   dipole is limited by order 2, as torchgdm's own models). Scattered fields at oblique
+   in-plane incidence (0, 0.7, 2.5 rad) at 1.4 and 3 radii: 1e-4 (par) to 3e-4 (perp)
+   with r_gpm = 10 (line dipole: up to 0.44 for this cylinder). Same or better accuracy than
+   torchgdm's treams-based `StructMieCylinderGPM2D` at the same dipole positions, 7-45x
+   faster to build (0.5-0.8 s vs 5.6-36 s for 6 wavelengths); a coupled dimer of both
+   agrees to 9e-4. Gradients (radius, core permittivity) through coupled torchgdm 2D
+   simulations vs finite differences: line dipole 1e-5, GPM ~1e-3 (the fit's ridge is
+   chosen on detached data, so the gradient is that of a fixed ridge).
+
+### Fixed - torchgdm bridge precision
+
+ - the bridge imported `DTYPE_FLOAT` / `DTYPE_COMPLEX` from `torchgdm.constants` by name,
+   which freezes them at import (single precision): after `tg.set_precision("double")` the
+   models were still single precision and a simulation refused them. Now it asks
+   `torchgdm.constants.dtype_float()` / `dtype_complex()` (torchgdm >= 0.64; the constants
+   before).
+
 ### Fixed - input precision
 
  - Python numbers and lists (e.g. `eps_env=1.77`, `r_layers=[80.3]`, `k0` as float) went

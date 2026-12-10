@@ -11,6 +11,10 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
    (Mie coefficients, cross sections per unit length, angular scattering, near fields) for homogeneous,
    core-shell and multilayer cylinders at normal incidence, both polarizations, differentiable, batched and on GPU.
    New gallery example `ex_12_cylinders`.
+ - **cylinders in torchgdm 2D simulations**: `pmd.helper.tg.StructAutodiffMieEffPola2D` (line
+   dipoles) and `StructAutodiffMieGPM2D` (all orders) turn a `pmd.Cylinder` into a torchgdm 2D
+   structure, for several coupled cylinders, substrates or other structures; differentiable,
+   any number of layers, no `treams` needed. New gallery example `ex_13_cylinders_torchgdm`.
 
  - offline guide for AI coding agents (and humans in a hurry), shipped with the package so it
    matches the installed version: `python -m pymiediff.guide` (overview with a complete
@@ -23,6 +27,8 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
 
 ### Fixed
 
+ - torchgdm bridge: the models follow `tg.set_precision("double")` (they were always built in
+   single precision, which a double-precision simulation refuses).
  - Python numbers and lists as inputs (e.g. `eps_env=1.77`, `r_layers=[80.3]`) were converted
    to single precision, which limited results to ~1e-8 relative accuracy. They are now
    double precision.

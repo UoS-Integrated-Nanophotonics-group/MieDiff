@@ -30,6 +30,10 @@ Frequently used symbols
    helper.plane_wave_expansion
    tg.StructAutodiffMieEffPola3D
    tg.StructAutodiffMieGPM3D
+   tg.StructAutodiffMieEffPola2D
+   tg.StructAutodiffMieGPM2D
+   tg.extract_GPM_cylinder_miediff
+   tg.mie_ab_cylinder_2d_AD
 """
 from .helper import detach_tensor
 from .helper import plane_wave_expansion

@@ -608,5 +608,158 @@ class TestTorchGDMApiCompat(unittest.TestCase):
         )
 
 
+
+# --------------------------------------------------------------------------- #
+# 2D: infinite cylinders
+# --------------------------------------------------------------------------- #
+class _DoublePrecision:
+    """torchgdm in double precision inside the block (global setting)."""
+
+    def __enter__(self):
+        self.previous = tg.set_precision("double")
+
+    def __exit__(self, *args):
+        tg.set_precision(self.previous)
+
+
+def _tg_2d_run(structures, inc, wl):
+    env = tg.env.EnvHomogeneous2D(env_material=1.0)
+    sim = tg.Simulation(
+        structures=structures, illumination_fields=[inc], environment=env, wavelengths=wl
+    )
+    sim.run(verbose=0, progress_bar=False)
+    return sim
+
+
+def _pw_2d(pol, angle=0.0):
+    """torchgdm 2D plane wave; its wave vector is (-sin a, 0, cos a)."""
+    e0s, e0p = (1.0, 0.0) if pol == "par" else (0.0, 1.0)
+    return tg.env.freespace_2d.PlaneWave(e0s=e0s, e0p=e0p, inc_angle=angle)
+
+
+@skip_if_no_tg
+class TestTorchGDM2DCylinders(unittest.TestCase):
+
+    def test_mie_coefficients_in_torchgdm_layout(self):
+        from torchgdm.tools.mie import mie_ab_cylinder_2d
+
+        wl = torch.tensor([500.0, 700.0])
+        cyl = pmd.Cylinder(r_layers=[80.0], eps_layers=[12.0 + 0.3j], mat_env=1.3)
+        a, b = pmd.helper.tg.mie_ab_cylinder_2d_AD(cyl, wl, n_max=3)
+        a_ref, b_ref = mie_ab_cylinder_2d(
+            wl, radii=80.0, materials=12.0 + 0.3j, environment=1.3**2, m_max=4,
+            backend="scipy",
+        )
+        torch.testing.assert_close(a.to(a_ref.dtype), a_ref, rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(b.to(b_ref.dtype), b_ref, rtol=1e-5, atol=1e-6)
+
+    def test_eff_pola_2d_matches_torchgdm_mie_cylinder(self):
+        wl = torch.tensor([500.0, 650.0, 800.0])
+        env = tg.env.EnvHomogeneous2D(env_material=1.0)
+        cyl = pmd.Cylinder(r_layers=[70.0], eps_layers=[3.6**2 + 0.01j], mat_env=1.0)
+        s_ad = pmd.helper.tg.StructAutodiffMieEffPola2D(cyl, wl, verbose=False)
+        s_tg = tg.struct2d.StructMieCylinderEffPola2D(
+            wavelengths=wl, radii=[70.0], materials=[3.6**2 + 0.01j], environment=1.0
+        )
+        for w in wl:
+            a_ad = s_ad.get_polarizability_6x6(w, env)
+            a_tg = s_tg.get_polarizability_6x6(w, env)
+            rel = (a_ad - a_tg).abs().max() / a_tg.abs().max()
+            self.assertLess(float(rel), 1e-5)
+
+    def test_classes_check_particle_type(self):
+        wl = torch.tensor([600.0])
+        sphere = _make_particle()
+        cyl = pmd.Cylinder(r_layers=[70.0], eps_layers=[4.0], mat_env=1.0)
+        with self.assertRaises(AssertionError):
+            pmd.helper.tg.StructAutodiffMieEffPola2D(sphere, wl, verbose=False)
+        with self.assertRaises(AssertionError):
+            pmd.helper.tg.StructAutodiffMieEffPola3D(cyl, wl, verbose=False)
+
+    def test_gpm_2d_matches_mie(self):
+        """Cross sections (normal incidence) and scattered near fields at
+        oblique incidence of a core-shell (metal core) cylinder GPM against
+        pymiediff; copies of the structure work."""
+        with _DoublePrecision():
+            wl = torch.tensor([500.0, 650.0], dtype=torch.float64)
+            k0 = 2 * torch.pi / wl
+            r_layers, eps_layers = [90.0, 130.0], [-12 + 1j, 2.25]
+            cyl = pmd.Cylinder(r_layers=r_layers, eps_layers=eps_layers, mat_env=1.0)
+            s = pmd.helper.tg.StructAutodiffMieGPM2D(
+                cyl, wl, r_gpm=8, verbose=False, progress_bar=False
+            )
+            ref = pmd.cylinder.cross_sections(k0, r_layers, eps_layers, 1.0)
+            for pol in ("par", "perp"):
+                sim = _tg_2d_run([s], _pw_2d(pol), wl)
+                for i, w in enumerate(wl):
+                    scs = sim.get_crosssections(w, progress_bar=False)["scs"]
+                    scs = torch.as_tensor(scs).flatten()[0].real
+                    rel = abs(float(scs) - float(ref["cs_sca_" + pol][0, i]))
+                    rel /= float(ref["cs_sca_" + pol][0, i])
+                    self.assertLess(rel, 2e-3, msg=f"{pol} at {float(w)} nm")
+
+            # scattered E at oblique incidence, beyond the fit probes
+            phi = torch.linspace(0, 2 * torch.pi, 37, dtype=torch.float64)[:-1]
+            rp = torch.stack([300 * torch.sin(phi), 0 * phi, 300 * torch.cos(phi)], -1)
+            angle = 0.7
+            e_ref, _, e_inc, _ = pmd.helper.tg._eval_mie_cylinder_all_configs(
+                cyl, [torch.tensor(angle)], k0[:1], rp, torch.zeros(1, 3)
+            )
+            env = tg.env.EnvHomogeneous2D(env_material=1.0)
+            for ip, pol in enumerate(("par", "perp")):
+                inc = _pw_2d(pol, angle)
+                e0 = inc.get_efield(torch.zeros(1, 3), wl[0], env)[0]
+                c = (e0 @ e_inc[0, ip, 0].conj()) / (e_inc[0, ip, 0].abs() ** 2).sum()
+                nf = _tg_2d_run([s], inc, wl[:1]).get_nearfield(wl[0], rp, progress_bar=False)
+                ref_e = c * e_ref[0, ip]
+                rel = (nf["sca"].efield[0] - ref_e).abs().max() / ref_e.abs().max()
+                self.assertLess(float(rel), 2e-3, msg=pol)
+
+            s2 = s.copy([[-200.0, 0, 0], [200.0, 0, 0]])
+            self.assertIsInstance(s2, pmd.helper.tg.StructAutodiffMieGPM2D)
+            self.assertEqual(len(s2.get_all_positions()), 16)
+
+    def test_gradients_2d_coupled_simulation(self):
+        """Two coupled cylinders (line dipole + GPM): d(ecs)/d(radius, eps)
+        through the torchgdm simulation matches finite differences."""
+        with _DoublePrecision():
+            wl = torch.tensor([600.0], dtype=torch.float64)
+
+            def ecs(r_out, eps_core, cls, pol):
+                kw = dict(r_gpm=6, progress_bar=False) if cls is pmd.helper.tg.StructAutodiffMieGPM2D else {}
+                c1 = pmd.Cylinder(
+                    r_layers=torch.stack([0.7 * r_out, r_out]),
+                    eps_layers=torch.stack(
+                        [eps_core, torch.tensor(2.25 + 0j, dtype=torch.complex128)]
+                    ),
+                    mat_env=1.0,
+                )
+                c2 = pmd.Cylinder(r_layers=[50.0], eps_layers=[6.0], mat_env=1.0)
+                s1 = cls(c1, wl, verbose=False, **kw)
+                s2 = pmd.helper.tg.StructAutodiffMieEffPola2D(c2, wl, verbose=False)
+                s2 = s2.translate([300.0, 0, 0])
+                sim = _tg_2d_run([s1, s2], _pw_2d(pol, 0.3), wl)
+                cs = sim.get_crosssections(wl[0], progress_bar=False)["ecs"]
+                return torch.as_tensor(cs).flatten()[0].real
+
+            for cls in (
+                pmd.helper.tg.StructAutodiffMieEffPola2D,
+                pmd.helper.tg.StructAutodiffMieGPM2D,
+            ):
+                for pol in ("par", "perp"):
+                    r = torch.tensor(110.0, dtype=torch.float64, requires_grad=True)
+                    e = torch.tensor(12.0 + 0.5j, dtype=torch.complex128, requires_grad=True)
+                    g_r, g_e = torch.autograd.grad(ecs(r, e, cls, pol), [r, e])
+                    r0, e0 = r.detach(), e.detach()
+                    fd_r = (ecs(r0 + 0.05, e0, cls, pol) - ecs(r0 - 0.05, e0, cls, pol)) / 0.1
+                    fd_e = (ecs(r0, e0 + 0.01, cls, pol) - ecs(r0, e0 - 0.01, cls, pol)) / 0.02
+                    msg = f"{cls.__name__} {pol}"
+                    self.assertLess(abs(float(g_r - fd_r)) / abs(float(fd_r)), 2e-3, msg=msg)
+                    # dRe(eps): AD of the real part of a real function
+                    self.assertLess(
+                        abs(float(g_e.real - fd_e)), 2e-3 * float(abs(fd_r) * 110 / 12) + 2e-2 * abs(float(fd_e)),
+                        msg=msg,
+                    )
+
 if __name__ == "__main__":
     unittest.main(argv=["first-arg-is-ignored"], exit=False)

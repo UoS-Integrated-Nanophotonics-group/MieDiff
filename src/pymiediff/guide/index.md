@@ -11,8 +11,8 @@ decomposition), angular scattering (S1, S2, polarized intensities), electric and
 magnetic near fields inside and outside the particle, and the Mie coefficients.
 Infinitely long cylinders (wires, fibers; 2D Mie theory), homogeneous or multilayer,
 are covered too: `pmd.Cylinder`, topic `cylinders`. It does not handle other shapes, substrates or coupling between
-several particles: for those, convert a sphere to a torchgdm structure (topic
-`torchgdm`).
+several particles: for those, convert a sphere (or a cylinder, in 2D) to a
+torchgdm structure (topic `torchgdm`).
 
 ## The mental model
 
@@ -132,7 +132,7 @@ divided by the geometric cross section `cs_geo` = pi r_outer²), `cs_ext`, `cs_s
 | `autodiff` | gradients w.r.t. radii, materials and wavelength; optimization loops; checks |
 | `accuracy` | truncation order, backends, precision, large particles, speed, GPU |
 | `cylinders` | infinite (multilayer) cylinders (2D): polarizations, cross sections per unit length, angular scattering, near fields |
-| `torchgdm` | several particles, substrates and other structures: dipole and GPM models for torchgdm |
+| `torchgdm` | several particles, substrates and other structures: dipole and GPM models for torchgdm (spheres in 3D, cylinders in 2D) |
 
 Read one with `python -m pymiediff.guide <topic>`. Exact signatures and docstrings:
 `python -m pymiediff.guide api pmd.multishell` (a module) or
