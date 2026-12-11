@@ -432,16 +432,17 @@ class Cylinder(Particle):
     """Infinitely long circular cylinder (2D Mie theory), axis along y.
 
     Same materials and devices as :class:`Particle`, with the observables of
-    :mod:`pymiediff.cylinder`: cross sections per unit length and angular
-    scattering in the plane perpendicular to the axis, for a plane wave at
-    normal incidence along +z, and near fields. Results are given for both polarizations,
-    ``par`` (incident E parallel to the axis) and ``perp`` (perpendicular),
-    and their average.
+    :mod:`pymiediff.cylinder`: cross sections per unit length, angular
+    scattering around the axis and near fields, for a plane wave at normal
+    incidence along +z or, with ``angle_incidence=zeta`` (radians, angle to
+    the axis), at oblique incidence along ``(0, cos zeta, sin zeta)``.
+    Results are given for both polarizations, ``par`` (incident E in the
+    plane of the axis and the wave vector: parallel to the axis at normal
+    incidence) and ``perp`` (along x), and their average.
 
     Homogeneous, core-shell and multilayer cylinders: as for spheres,
     ``r_layers`` are the cumulative outer radii of the layers, from the core
-    outwards. Near fields: :meth:`get_nearfields`. Oblique incidence is not
-    implemented yet.
+    outwards. Near fields: :meth:`get_nearfields`.
 
     Examples
     --------
@@ -451,6 +452,7 @@ class Cylinder(Particle):
     >>> cs["q_sca_par"].shape
     torch.Size([5])
     >>> cs_wire = pmd.Cylinder(r_layers=[60.0, 80.0], mat_layers=[3.5, 1.45])  # core-shell
+    >>> cs_45 = c.get_cross_sections(2 * torch.pi / 600.0, angle_incidence=torch.pi / 4)
     """
 
     def __init__(
@@ -510,7 +512,10 @@ class Cylinder(Particle):
         return _squeeze_dimensions(res)
 
     def get_mie_coefficients(self, k0: torch.Tensor, **kwargs) -> dict:
-        """Mie coefficients ``a_n`` (E perpendicular), ``b_n`` (E parallel), n = 0..n_max.
+        """Mie coefficients ``a_n`` (``perp``), ``b_n`` (``par``), n = 0..n_max.
+
+        Keyword ``angle_incidence`` (radians, angle to the axis) for oblique
+        incidence; then also ``a_n_cross``, ``b_n_cross``.
 
         See :func:`pymiediff.cylinder.mie_coefficients`.
         """
@@ -521,6 +526,9 @@ class Cylinder(Particle):
     def get_cross_sections(self, k0: torch.Tensor, **kwargs) -> dict:
         """Cross sections per unit length (nm) and efficiencies (relative to 2 r).
 
+        Keyword ``angle_incidence`` (radians, angle to the axis, default
+        ``pi / 2``) for oblique incidence.
+
         See :func:`pymiediff.cylinder.cross_sections`.
         """
         from pymiediff import cylinder
@@ -528,7 +536,7 @@ class Cylinder(Particle):
         return self._call(cylinder.cross_sections, k0, **kwargs)
 
     def get_angular_scattering(self, k0: torch.Tensor, theta: torch.Tensor, **kwargs) -> dict:
-        """Angular scattering in the plane perpendicular to the axis.
+        """Angular scattering around the axis (on the cone of half-angle ``zeta`` at oblique incidence).
 
         See :func:`pymiediff.cylinder.angular_scattering`.
         """
@@ -540,9 +548,10 @@ class Cylinder(Particle):
     def get_nearfields(self, k0: torch.Tensor, r_probe: torch.Tensor, **kwargs) -> dict:
         """Near fields at Cartesian positions (nm), for both polarizations.
 
-        The cylinder axis is the y axis, the plane wave propagates along +z.
+        The cylinder axis is the y axis, the plane wave propagates along +z
+        (or along ``(0, cos zeta, sin zeta)`` with ``angle_incidence=zeta``).
         Keys ``E_i``, ``H_i``, ``E_s``, ``H_s``, ``E_t``, ``H_t`` with suffix
-        ``_par`` (incident E along the axis) or ``_perp``, each of shape
+        ``_par`` (incident E in the plane of axis and wave vector) or ``_perp``, each of shape
         ``(N_k0, N_pos, 3)`` for one cylinder. See
         :func:`pymiediff.cylinder.nearfields`.
         """

@@ -122,7 +122,8 @@ Conventions:
 - Incidence: pymiediff cylinders are illuminated along +z, which is torchgdm's
   `inc_angle=0`; any other `inc_angle` (wave vector (-sin a, 0, cos a)) works
   with these structures. Oblique incidence *out of* the xz plane (k_y != 0, an
-  angle to the cylinder axis) is not supported by these models.
+  angle to the cylinder axis) is not supported by these models (pymiediff itself
+  has it: `angle_incidence=`, topic `cylinders`).
 - `pmd.helper.tg.mie_ab_cylinder_2d_AD` gives the Mie coefficients in torchgdm's
   naming, which is swapped: torchgdm `a_n` = pymiediff `b_n` (`par`), torchgdm
   `b_n` = pymiediff `a_n` (`perp`).

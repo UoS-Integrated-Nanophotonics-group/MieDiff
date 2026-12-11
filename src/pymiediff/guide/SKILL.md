@@ -49,7 +49,9 @@ source.
   radii), cross sections are per unit
   length, efficiencies relative to the diameter 2r, two polarizations (`_par`: E
   along the axis, `_perp`), orders start at n = 0. Near fields: axis = y, wave
-  along +z, keys `E_t_par`, `H_t_perp`, ...
+  along +z, keys `E_t_par`, `H_t_perp`, ... Oblique incidence:
+  `angle_incidence=zeta` (radians, angle between wave vector and axis; pi/2 =
+  normal).
 - Several particles, substrates: convert to torchgdm models (topic `torchgdm`);
   cylinders to torchgdm 2D models (`StructAutodiffMieEffPola2D` / `...GPM2D`, same
   topic). Do not superpose single-particle Mie fields.

@@ -2,14 +2,16 @@
 
 `pmd.Cylinder` and `pmd.cylinder` compute scattering by an infinitely long
 circular cylinder (wire, fiber, nanowire), homogeneous, core-shell or with any
-number of concentric layers, axis along y, in a lossless medium. The plane wave travels along +z, perpendicular to the axis (normal
-incidence). Everything is differentiable, batched and GPU capable, as for spheres.
+number of concentric layers, axis along y, in a lossless medium. The plane wave
+travels along +z, perpendicular to the axis (normal incidence), or at any angle to
+the axis with `angle_incidence=` (section "Oblique incidence"). Everything is
+differentiable, batched and GPU capable, as for spheres.
 
 Layers work as for spheres: `r_layers` are the **cumulative outer radii** from
 the core outwards, one material per layer. Near fields inside and outside:
 `get_nearfields`. Several coupled cylinders, cylinders on a substrate or next to
 other structures: convert to torchgdm 2D models (topic `torchgdm`, section
-"Infinite cylinders (2D)"). Not available yet: oblique incidence.
+"Infinite cylinders (2D)", normal incidence only).
 
 ```python
 import torch
@@ -35,12 +37,13 @@ Results come for both polarizations of the incident wave and their average:
 
 | suffix | incident E | Bohren & Huffman | coefficients |
 |---|---|---|---|
-| `_par` | parallel to the cylinder axis | case I (often "TM") | `b_n` |
-| `_perp` | perpendicular to the axis | case II (often "TE") | `a_n` |
+| `_par` | parallel to the cylinder axis (y) | case I (often "TM") | `b_n` |
+| `_perp` | perpendicular to the axis (x) | case II (often "TE") | `a_n` |
 | (none) | unpolarized: mean of both | | |
 
 "TE" and "TM" are used both ways in the literature: say "E parallel / perpendicular
-to the axis" in reports.
+to the axis" in reports. At oblique incidence `_par` means E in the plane of the
+axis and the wave vector (see below).
 
 ## Cross sections per unit length
 
@@ -67,6 +70,49 @@ Keys: `T_par`, `T_perp` (complex amplitudes, B&H T_1, T_2), `i_par` = |T_par|²,
 integral over theta from 0 to 2 pi is the scattering cross section per unit length.
 theta = 0 is forward.
 
+## Oblique incidence
+
+`angle_incidence` is the angle **zeta between the wave vector and the cylinder
+axis**, in radians (Bohren & Huffman's zeta): pi/2 is normal incidence (the
+default), small angles are grazing along the axis. The wave vector is
+k (0, cos zeta, sin zeta), so the wave still travels towards +z and has a
+component along the axis (+y for zeta < pi/2). zeta must be in (0, pi); one scalar
+per call (a tensor with `requires_grad` gives d/dzeta).
+
+```python
+import torch
+import pymiediff as pmd
+
+c = pmd.Cylinder(r_layers=[100.0], mat_layers=[pmd.materials.MatDatabase("Si")])
+k0 = 2 * torch.pi / torch.linspace(400.0, 1000.0, 61)
+for deg in (90.0, 60.0, 30.0):
+    cs = c.get_cross_sections(k0, angle_incidence=torch.deg2rad(torch.tensor(deg)))
+    print(deg, float(cs["q_sca_par"].max()), float(cs["q_sca_perp"].max()))
+
+mc = c.get_mie_coefficients(k0[30], angle_incidence=0.5)
+print(mc["a_n_cross"].abs().max())        # polarization conversion, 0 at normal incidence
+```
+
+- Polarizations: `_par` is E in the plane of the axis and the wave vector,
+  (0, sin zeta, -cos zeta); `_perp` is E along x. Both reduce to the normal-incidence
+  ones at pi/2.
+- Each polarization also scatters into the other one: `a_n_cross` (from `par`,
+  B&H a_nI) and `b_n_cross` (from `perp`, B&H b_nII = -a_nI). They add to the
+  scattering cross sections (`q_sca_par` includes |a_n_cross|²) but not to
+  extinction.
+- Cross sections stay **per unit length of the cylinder** and efficiencies relative
+  to 2 r at every angle (not to the projected width 2 r sin zeta).
+- Angular scattering: the scattered light lies on a cone of half-angle zeta around the
+  axis; `theta` is the angle around the axis on that cone (0 = forward). Extra keys
+  `T_par_cross`, `T_perp_cross` (cross-polarized amplitudes); `i_par` = |T_par|² +
+  |T_par_cross|², and `dcs_*` still integrate to `cs_sca_*`.
+- Near fields: all fields vary as exp(i k cos(zeta) y), so the y coordinate of
+  `r_probe` matters (a phase only; |E| does not depend on y).
+- Inside the layers the transverse argument is k r sqrt(m² - cos² zeta). It may be
+  imaginary (evanescent: a layer of lower index than n_env cos zeta, e.g. an air core
+  in glass at grazing incidence); this is handled.
+- The torchgdm 2D bridge (topic `torchgdm`) covers normal incidence only.
+
 ## Near fields
 
 ```python
@@ -83,7 +129,8 @@ intensity = (E.abs() ** 2).sum(-1).reshape(81, 81)      # |E|^2 / |E_0|^2 in the
 ```
 
 - The axis is the **y axis** through the origin and the wave travels along +z, so
-  the fields depend on x and z only; the y coordinate of `r_probe` is ignored.
+  the fields depend on x and z only; the y coordinate of `r_probe` is ignored
+  (except at oblique incidence: phase exp(i k cos(zeta) y), see above).
   Use positions in the xz plane.
 - Keys for each polarization (`_par`: incident E along y, `_perp`: along x):
   incident `E_i`, `H_i`, scattered `E_s`, `H_s`, total `E_t`, `H_t`. Inside the
@@ -126,6 +173,10 @@ high-precision (mpmath) reference to ~1e-15, also for thick metal shells and thi
 films; layers of one material give the homogeneous result. Near fields agree with
 a direct solution of the boundary conditions to ~1e-13, satisfy Maxwell's equations
 and the interface conditions, and their Poynting flux reproduces the cross sections
-to ~1e-15. The truncation `x + 4 x^(1/3) + 2`
+to ~1e-15. At oblique incidence the cross sections agree with treams to ~1e-8,
+coefficients and near fields with a direct solution of the coupled boundary
+conditions to ~1e-12, Maxwell's equations (including d/dy), the interface conditions
+and the Poynting flux hold as at normal incidence, and lossless cylinders do not
+absorb. The truncation `x + 4 x^(1/3) + 2`
 (at least |m x|) is automatic; `n_max=` overrides it. Thin and thick cylinders can
 be mixed in one batch.

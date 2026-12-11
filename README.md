@@ -111,7 +111,7 @@ Note that GPU performance is heavily memory transfer bound, GPU starts to be of 
 List of features
 
 * multilayer spherical particles
-* infinitely long cylinders (2D Mie theory): homogeneous, core-shell and multilayer; normal incidence, far field and near fields
+* infinitely long cylinders (2D Mie theory): homogeneous, core-shell and multilayer; normal and oblique incidence, far field and near fields
 * scattering and extinction cross sections
 * angular scattering
 * scattered and internal near-fields

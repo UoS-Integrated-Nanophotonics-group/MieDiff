@@ -15,6 +15,9 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
    dipoles) and `StructAutodiffMieGPM2D` (all orders) turn a `pmd.Cylinder` into a torchgdm 2D
    structure, for several coupled cylinders, substrates or other structures; differentiable,
    any number of layers, no `treams` needed. New gallery example `ex_13_cylinders_torchgdm`.
+ - **cylinders at oblique incidence**: `angle_incidence=` (angle between the wave vector and the
+   axis, radians) for all cylinder functions and `pmd.Cylinder` methods, including multilayer
+   cylinders, near fields, cross-polarized scattering and gradients with respect to the angle.
 
  - offline guide for AI coding agents (and humans in a hurry), shipped with the package so it
    matches the installed version: `python -m pymiediff.guide` (overview with a complete

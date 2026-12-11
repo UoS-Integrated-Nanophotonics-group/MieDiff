@@ -6,7 +6,7 @@ Versions up to v0.12 are listed in `changelog.md` only.
 
 ## [v0.15] - unreleased
 
-### Added - infinite cylinders (2D Mie theory, roadmap phases F1 and F3)
+### Added - infinite cylinders (2D Mie theory, roadmap phases F1, F2 and F3)
 
  - new module `pymiediff.cylinder`: `mie_coefficients`, `cross_sections`,
    `angular_scattering` for homogeneous circular cylinders (axis along y) in a lossless
@@ -135,6 +135,54 @@ Versions up to v0.12 are listed in `changelog.md` only.
    agrees to 9e-4. Gradients (radius, core permittivity) through coupled torchgdm 2D
    simulations vs finite differences: line dipole 1e-5, GPM ~1e-3 (the fit's ridge is
    chosen on detached data, so the gradient is that of a fixed ridge).
+
+### Added - cylinders at oblique incidence (roadmap phase F4a)
+
+ - keyword `angle_incidence` (radians, angle zeta between the wave vector and the axis,
+   B&H's zeta, in (0, pi); default `None` = normal incidence, exactly the previous
+   results) for `cylinder.mie_coefficients`, `cross_sections`, `angular_scattering`,
+   `nearfields` and the `pmd.Cylinder` methods. Wave vector k (0, cos zeta, sin zeta).
+   One scalar per call (Python number in the solver precision, or a tensor: gradients
+   with respect to the angle).
+ - Polarizations: `par` = E in the plane of the axis and the wave vector,
+   (0, sin zeta, -cos zeta); `perp` = E along x. New coefficients `a_n_cross` (B&H a_nI,
+   `par` into the other polarization) and `b_n_cross` (b_nII = -a_nI, checked to 1e-16),
+   normalized to the axial incident field E_0 sin zeta. Cross sections stay per unit
+   length with `cs_geo = 2r`; the cross-polarized part adds to `q_sca`
+   (`(2/x) sum w_n (|b_n|^2 + |a_n_cross|^2)`), extinction is `(2/x) Re sum w_n b_n` as
+   before. Angular scattering on the cone around the axis: new `T_par_cross`,
+   `T_perp_cross` (`2 sum a_n_cross sin(n theta)`, ...), `i_*` and `dcs_*` include them.
+   Near fields with the phase exp(i k cos(zeta) y) (the y coordinate of `r_probe` now
+   matters at oblique incidence).
+ - Method: axial fields s = (E_y, Z0 H_y / n_env) per order; transverse arguments
+   xi = x sin zeta outside and mu_l x_l, mu_l = sqrt(m_l^2 - cos^2 zeta) (Im >= 0,
+   imaginary for evanescent layers) inside. The admittances of the layer recursion
+   become 2x2 matrices (coupling n cos(zeta) / (mu^2 x) at every interface); the
+   recursion of F3 (Theta, u, f'/f) keeps its form as commuting matrix functions,
+   explicit 2x2 algebra, no eigen-decomposition, so it stays bounded for thick lossy
+   shells. Near-field amplitudes per layer by 2x2 least squares from value and
+   derivative, as before. At normal incidence the matrices are diagonal and the results
+   equal the previous ones (all earlier tests unchanged); timing unchanged at normal
+   incidence, near fields ~1.3x slower at oblique incidence (cross-polarized sums).
+ - Validation (`tests/test_cylinder_oblique.py`): coefficients (co- and cross-polarized)
+   and near fields inside, outside and at the interfaces, at random y, against an
+   independent scipy solution of the full boundary-value problem in the exp(i n phi)
+   basis (orders -N..N, J/Y per layer): ~1e-12, six cases (homogeneous, core-shell,
+   3 layers, metal shell at zeta > pi/2, evanescent air core in glass, 1 nm metal film).
+   Cross sections per polarization vs treams (`TMatrixC.cylinder` with k_z, plane-wave
+   illumination): 1e-7 for homogeneous and multilayer cylinders (treams returns 0 for
+   some angles, e.g. 0.64 rad with r = 400 nm; those are not used). Maxwell's curl
+   equations including d/dy by finite differences, interface conditions, Poynting flux
+   = cs_sca and cs_abs to 1e-11 (also a 1.2 um Ag-like shell). Energy conservation of
+   lossless cylinders down to zeta = 0.05; zeta and pi - zeta equal; `angle_incidence=pi/2`
+   equals the default to 1e-13; optical theorem and angular integral; gradcheck with
+   respect to the angle, radii, permittivity and positions; single precision, chunks,
+   `pmd.Cylinder`.
+ - Bug found on the way: a Python-number angle went through float32 (1e-8 errors, and
+   cos(pi/2) ~ 4e-8 instead of 6e-17); it is now converted in the solver precision.
+ - Docs: guide topic `cylinders` section "Oblique incidence", conventions, gallery
+   example `ex_12_cylinders` (spectra versus angle, cross-polarized share and its
+   derivative with respect to the angle).
 
 ### Fixed - torchgdm bridge precision
 

@@ -29,11 +29,15 @@
 
 ## cylinders (2D)
 
- - infinite circular cylinders, axis along y, plane wave along +z (normal incidence)
+ - infinite circular cylinders, axis along y, plane wave along +z (normal incidence,
+   default) or along (0, cos zeta, sin zeta) with `angle_incidence=zeta` (radians,
+   angle between wave vector and axis, B&H's zeta; pi/2 = normal incidence)
  - Mie orders run from **n = 0** (n = 0 contributes, unlike spheres); orders +n and -n
-   are equal at normal incidence (factor 2 for n >= 1)
- - polarization suffixes: `_par` (incident E parallel to the axis, B&H case I,
-   coefficients `b_n`), `_perp` (E perpendicular, case II, `a_n`); no suffix: average
+   are equal (factor 2 for n >= 1)
+ - polarization suffixes: `_par` (incident E in the plane of axis and wave vector,
+   parallel to the axis at normal incidence, B&H case I, coefficients `b_n`), `_perp`
+   (E along x, case II, `a_n`); no suffix: average. At oblique incidence also the
+   cross-polarized `a_n_cross` (B&H a_nI) and `b_n_cross` (b_nII = -a_nI)
  - cross sections per unit length (`cs_*`, in nm), efficiencies relative to 2 r
 
 

@@ -57,7 +57,7 @@ Cylinder
 
 Mie theory of infinitely long homogeneous, core-shell and multilayer circular
 cylinders (2D): Mie coefficients, cross sections per unit length, angular
-scattering and near fields at normal incidence.
+scattering and near fields at normal and oblique incidence.
 
 .. autosummary::
    :toctree: generated/

@@ -3,9 +3,9 @@
 Infinite cylinders (2D Mie theory)
 ==================================
 
-Scattering by an infinitely long silicon nanowire (axis along y) at normal
-incidence (core-shell and multilayer cylinders work the same way, with several
-radii and materials):
+Scattering by an infinitely long silicon nanowire (axis along y), mostly at
+normal incidence (core-shell and multilayer cylinders work the same way, with
+several radii and materials):
 
 - efficiency spectra for both polarizations (E parallel / perpendicular to the
   wire axis),
@@ -13,7 +13,9 @@ radii and materials):
 - angular scattering patterns,
 - the gradient of the scattering with respect to the radius,
 - core-shell wires (silica core, gold shell),
-- near fields of a core-shell wire at its plasmon resonance.
+- near fields of a core-shell wire at its plasmon resonance,
+- oblique incidence: spectra versus the angle to the axis, polarization
+  conversion, and the gradient with respect to the angle.
 
 author: P. Wiecha, 12/2026
 """
@@ -177,5 +179,62 @@ for a, pol in zip(ax, ["par", "perp"]):
     a.set_ylabel("z (nm)")
     plt.colorbar(im, ax=a, shrink=0.8)
 fig.suptitle(f"silica / 10 nm gold shell, wavelength {float(wl_res):.0f} nm")
+plt.tight_layout()
+plt.show()
+
+# %%
+# oblique incidence
+# -----------------
+# `angle_incidence` is the angle zeta between the wave vector and the wire
+# axis (radians; pi/2 = normal incidence, the default). The wave vector is
+# k (0, cos zeta, sin zeta). `_par` is now E in the plane of the axis and the
+# wave vector, `_perp` E along x. Each polarization also scatters into the
+# other one (`a_n_cross`, `b_n_cross`); this cross-polarized part is
+# included in `q_sca`. Efficiencies stay relative to 2 r per unit length of
+# the wire. Towards grazing incidence the strong E-parallel resonance
+# weakens, broadens and moves to longer wavelengths.
+
+fig, ax = plt.subplots(1, 2, figsize=(9, 3.5), sharey=True)
+for deg in [90.0, 70.0, 50.0, 30.0]:
+    zeta = torch.deg2rad(torch.tensor(deg))
+    cs_obl = wire.get_cross_sections(k0, angle_incidence=zeta)
+    ax[0].plot(wl0, cs_obl["q_sca_par"], label=f"{deg:.0f} deg")
+    ax[1].plot(wl0, cs_obl["q_sca_perp"])
+ax[0].set_title("E in the plane of axis and k")
+ax[1].set_title("E perpendicular (along x)")
+ax[0].set_ylabel("$Q_{sca}$")
+ax[0].legend(title="angle to the axis")
+for a in ax:
+    a.set_xlabel("wavelength (nm)")
+plt.tight_layout()
+plt.show()
+
+# %%
+# The cross-polarized share of the scattering versus the angle, at 600 nm,
+# and its derivative with respect to the angle (autograd).
+
+zeta = torch.linspace(0.1, torch.pi / 2, 60, dtype=torch.float64)
+share, d_share = [], []
+k0_600 = 2 * torch.pi / torch.tensor([600.0])
+for z in zeta:
+    z = z.clone().requires_grad_(True)
+    mc = wire.get_mie_coefficients(k0_600, angle_incidence=z)
+    w = torch.ones_like(mc["n"], dtype=torch.float64) * 2
+    w[0] = 1
+    sca_cross = (w * mc["a_n_cross"].abs() ** 2).sum()
+    sca_total = sca_cross + (w * mc["b_n"].abs() ** 2).sum()
+    frac = sca_cross / sca_total
+    frac.backward()
+    share.append(float(frac))
+    d_share.append(float(z.grad))
+
+fig, ax = plt.subplots(1, 2, figsize=(9, 3))
+ax[0].plot(torch.rad2deg(zeta), share)
+ax[0].set_ylabel("cross-polarized share of $C_{sca}$ (E par)")
+ax[1].plot(torch.rad2deg(zeta), d_share)
+ax[1].axhline(0, color="k", lw=0.5)
+ax[1].set_ylabel("d share / d zeta (1/rad)")
+for a in ax:
+    a.set_xlabel("angle to the axis (deg)")
 plt.tight_layout()
 plt.show()
