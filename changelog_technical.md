@@ -222,6 +222,35 @@ Versions up to v0.12 are listed in `changelog.md` only.
  - Not changed: `Particle` methods keep squeezing every axis of length 1, as documented in
    the guide (changing it would change output shapes for existing code).
 
+### Fixed - sphere solver at m x = j π (interface ratio Q_n)
+
+ - `special.pena_Q_n` (Peña & Pal 2009, Eq. 19) started the upward recurrence at
+   Q_0 ~ sin(z1) / sin(z2), with z1 = m_l x_{l-1}, z2 = m_l x_l. If a lossless layer has
+   z1 or z2 exactly a multiple of π, Q_0 is infinite or 0/0, made of rounding noise, and
+   Eq. 19b multiplies it by z D1_1(z) + 1 = z sin(z) / psi_1(z) = 0: every order came out
+   wrong, by O(1). Example: core 400 nm (eps 4+0.5i), shell 600 nm (eps 16), eps_env 1.33,
+   800 nm: Qsca 1.5426 instead of 0.906179 (100-digit mpmath solution of the boundary
+   conditions; scattnlay, which uses the same recurrence, gives 1.577). A nudge of 1e-4 nm
+   removed the error, so wavelength sweeps rarely showed it, but round inputs hit it
+   (shell n = 1.5, r = 300 nm, 450 nm in vacuum: z = 2π). Now Q_1 is computed in closed
+   form, with the sin factors cancelled analytically and e^{-Im z} scaling (bounded for
+   Im z >= 0); Q_0 is only used for order 0, which the coefficients do not need. Agrees
+   with the old Q_1 to 4e-14 elsewhere. Scans of 4001 wavelengths for four core-shell
+   particles: pena vs scipy <= 5e-10 (was up to 0.49). Test: Qsca / Qext vs the mpmath
+   values in double and single precision.
+
+### Changed - `scipy` near fields (T13)
+
+ - The old core-shell near-field code for `backend="scipy"` (about 220 lines; it evaluated
+   the VSH with the torch Bessel functions whatever the backend, so it was no independent
+   check) is removed. All backends use the multilayer field assembly; with `"scipy"` the
+   interface recursion and the radial functions at the positions come from scipy's
+   spherical Bessel functions (new `special.riccati_bessel_scipy`), and the Mie coefficients
+   from the scipy backend. Near the origin (z_n/rho + z_n' instead of D1 z_n) the fields
+   stay finite where j_n underflows. Agrees with `pena` to ~1e-14 (homogeneous, metal core,
+   large lossy core-shell, at the origin and on interfaces); gradients agree to 1e-10.
+   Still homogeneous / core-shell only for `"scipy"`.
+
 ### Added - documentation for AI coding agents
 
 Modelled on torchgdm's agent documentation, so that agents (also small local models)

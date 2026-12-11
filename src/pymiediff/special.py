@@ -293,6 +293,37 @@ def sph_h1n_der(n: torch.Tensor, z: torch.Tensor, **kwargs):
     return sph_jn_der(n, z) + 1j * sph_yn_der(n, z)
 
 
+def riccati_bessel_scipy(n_max: int, z: torch.Tensor):
+    """Riccati-Bessel functions and log-derivatives from scipy (reference).
+
+    Same quantities and layout as the Pena recurrences (``pena_D1_n``,
+    ``pena_D3_n``, ``pena_psi_zeta_n``), but from scipy's spherical Bessel
+    functions: an independent reference, CPU evaluation (results are moved
+    back to the device of ``z``), differentiable to any order. Without the
+    scaling of the recurrences, so it can overflow for large ``|Im z|``.
+
+    Parameters
+    ----------
+    n_max : int
+        Maximum order.
+    z : torch.Tensor
+        Complex argument(s), nonzero.
+
+    Returns
+    -------
+    tuple of torch.Tensor
+        ``(D1, D3, psi, zeta)``, each of shape ``(n_max + 1, *z.shape)``:
+        ``psi_n = z j_n(z)``, ``zeta_n = z h_n^(1)(z)``, ``D1 = psi'/psi``,
+        ``D3 = zeta'/zeta``.
+    """
+    jn, djn = sph_jn(n_max, z), sph_jn_der(n_max, z)
+    hn, dhn = jn + 1j * sph_yn(n_max, z), djn + 1j * sph_yn_der(n_max, z)
+    jn, djn, hn, dhn = (f.to(z.dtype) for f in (jn, djn, hn, dhn))
+    zz = z.unsqueeze(0)
+    # psi'/psi = 1/z + j_n'/j_n, zeta'/zeta = 1/z + h_n'/h_n
+    return 1 / zz + djn / jn, 1 / zz + dhn / hn, zz * jn, zz * hn
+
+
 # generic derivatives
 def f_der(n: torch.Tensor, z: torch.Tensor, f_n: torch.Tensor, **kwargs):
     """Differentiate order-indexed spherical Bessel-like sequences.
@@ -694,10 +725,33 @@ def pena_Q_n(
     Q_prev = (num0 / den0) * torch.exp(-2.0 * (b2 - b1))
     Q_list = [Q_prev]
 
-    # Eq. (19b): Q_n^(l), n >= 1
     x2_safe = torch.where(_x2.abs() < eps, _x2 + eps, _x2)
     x_ratio_sq = (_x1 / x2_safe) ** 2
-    for nn in range(1, n_max + 1):
+    if n_max >= 1:
+        # Q_1 in closed form. Q_0 ~ sin(z1) / sin(z2) is infinite (or 0/0) when
+        # z2 (or z1) is a multiple of pi, e.g. a lossless shell with m x = 4 pi,
+        # and Eq. (19b) multiplies it by z D1_1(z) + 1 = z sin(z) / psi_1(z) = 0:
+        # every order was then wrong. Here the sin(z) factors cancel
+        # analytically (Q_0 is only used for order 0, which is not needed).
+        # e^{-b} psi_1(z) is bounded for Im z >= 0.
+        def _psi1_scaled(a, b, z):
+            e_p, e_m = torch.exp(1j * a - 2.0 * b), torch.exp(-1j * a)
+            return (e_p - e_m) / (2j * z) - (e_p + e_m) / 2
+
+        Q_curr = (
+            (_z2 / _z1)
+            * torch.exp(-1j * (a1 - a2) - 2.0 * (b2 - b1))
+            * _psi1_scaled(a1, b1, _z1)
+            / _psi1_scaled(a2, b2, _z2)
+            * x_ratio_sq
+            * (1 - _z2 * D3_z2[0, ...])
+            / (1 - _z1 * D3_z1[0, ...])
+        )
+        Q_list.append(Q_curr)
+        Q_prev = Q_curr
+
+    # Eq. (19b): Q_n^(l), n >= 2
+    for nn in range(2, n_max + 1):
         num = (_z2 * D1_z2[nn, ...] + nn) * (nn - _z2 * D3_z2[nn - 1, ...])
         den = (_z1 * D1_z1[nn, ...] + nn) * (nn - _z1 * D3_z1[nn - 1, ...])
         den = torch.where(den == 0, eps, den)

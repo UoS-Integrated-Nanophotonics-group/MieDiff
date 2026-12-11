@@ -6,6 +6,7 @@ T4  torch backend: j_n wrong for large |z| (capped depth) and at z = k*pi
 T5  pena near fields: NaN at the origin and NaN gradients
 P1  pena truncation added the +15 recurrence margin to the series order
 T6-T15, P4  see the sections below
+--  Q_n interface ratio at m x = j pi (lossless layer, round inputs)
 --  psi_1 / zeta at zeros of psi_0 (x = pi) and zeta_0 cancellation at large Im z
 """
 
@@ -306,7 +307,64 @@ def test_scipy_backend_nearfields_match_pena():
     nf_p = pmd.multishell.nearfields(k0, pos, backend="pena", **kw)
     for key in ("E_i", "H_i", "E_s", "H_s", "E_t", "H_t"):
         scale = nf_p[key].abs().max()
-        torch.testing.assert_close(nf_s[key], nf_p[key], rtol=0, atol=1e-7 * scale)
+        torch.testing.assert_close(nf_s[key], nf_p[key], rtol=0, atol=1e-11 * scale)
+
+
+# --- T13: scipy near fields = multilayer assembly with scipy Bessel functions --
+def test_riccati_bessel_scipy_matches_pena():
+    z = torch.tensor([0.3 + 0j, 2.5 + 0.1j, 9.0 + 0.5j, 25.0 + 0.02j], dtype=torch.complex128)
+    D1, D3, psi, zeta = special.riccati_bessel_scipy(20, z)
+    D1_p = special.pena_D1_n(20, z)
+    D3_p = special.pena_D3_n(20, z, D1=D1_p)
+    psi_p, zeta_p = special.pena_psi_zeta_n(20, z, D1=D1_p, D3=D3_p)
+    for x, ref in ((D1, D1_p), (D3, D3_p), (psi, psi_p), (zeta, zeta_p)):
+        torch.testing.assert_close(x[1:], ref[1:], rtol=1e-10, atol=1e-300)
+
+
+def test_scipy_nearfields_origin_multilayer_input_and_gradients():
+    k0 = 2 * np.pi / torch.tensor([500.0, 700.0], dtype=torch.float64)
+    eps = torch.tensor([[[-10 + 1j], [2.25 + 0j]]], dtype=torch.complex128)
+    pos = torch.tensor(
+        [[0, 0, 0.0], [0, 0, 50.0], [110.0, 0, 0], [30, -20, 80.0], [0, 200, 100.0]],
+        dtype=torch.float64,
+    )
+    nf, grads = {}, {}
+    for backend in ("pena", "scipy"):
+        r = torch.tensor([[50.0, 110.0]], dtype=torch.float64, requires_grad=True)
+        nf[backend] = pmd.multishell.nearfields(
+            k0, pos, r_layers=r, eps_layers=eps, eps_env=1.33, backend=backend
+        )
+        loss = nf[backend]["E_t"].abs().pow(2).sum()
+        (grads[backend],) = torch.autograd.grad(loss, r)
+    for key in nf["pena"]:
+        assert torch.isfinite(nf["scipy"][key]).all()
+        scale = nf["pena"][key].abs().max().item()
+        torch.testing.assert_close(nf["scipy"][key], nf["pena"][key], rtol=0, atol=1e-12 * scale)
+    torch.testing.assert_close(grads["scipy"], grads["pena"], rtol=1e-10, atol=0)
+
+
+# --- interface ratio Q_n: lossless layer with m x a multiple of pi -------------
+@pytest.mark.parametrize("precision", ["double", "single"])
+def test_coreshell_shell_argument_multiple_of_pi(precision):
+    # n_shell / n_env * k * r = 4 pi (inner) and 6 pi (outer) at 800 nm, and 5 pi
+    # (inner) at 640 nm: Q_0 ~ sin(z1) / sin(z2) was 0/0 or inf and all orders were
+    # wrong (Qsca 1.54 instead of 0.906). Reference: 100-digit mpmath solution of
+    # the boundary conditions (800 nm) and the scipy backend (640 nm).
+    dtype_r = torch.float64 if precision == "double" else torch.float32
+    k0 = 2 * np.pi / torch.tensor([800.0, 640.0], dtype=dtype_r)
+    kw = dict(
+        r_layers=torch.tensor([[400.0, 600.0]], dtype=dtype_r),
+        eps_layers=torch.tensor([[[4 + 0.5j], [16 + 0j]]], dtype=torch.complex128),
+        eps_env=1.33,
+    )
+    rtol = 1e-9 if precision == "double" else 1e-4
+    for backend in ("pena", "torch"):
+        cs = pmd.multishell.cross_sections(k0, backend=backend, precision=precision, **kw)
+        q_sca, q_ext = cs["q_sca"].flatten(), cs["q_ext"].flatten()
+        assert abs(q_sca[0].item() - 0.9061789462) < rtol * 0.906
+        assert abs(q_ext[0].item() - 1.812088873) < rtol * 1.812
+    ref = pmd.multishell.cross_sections(k0.double(), backend="scipy", **kw)
+    torch.testing.assert_close(q_ext.double()[1], ref["q_ext"].flatten()[1], rtol=rtol, atol=0)
 
 
 # --- T7: device handling
