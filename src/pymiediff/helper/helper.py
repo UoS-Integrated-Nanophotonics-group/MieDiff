@@ -441,7 +441,7 @@ def _squeeze_dimensions(results_dict):
         The same dictionary instance after in-place squeezing.
     """
     for k in results_dict:
-        if type(results_dict[k]) == torch.Tensor:
+        if isinstance(results_dict[k], torch.Tensor):
             results_dict[k] = results_dict[k].squeeze()
     return results_dict
 

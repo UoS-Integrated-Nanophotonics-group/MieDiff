@@ -201,6 +201,27 @@ Versions up to v0.12 are listed in `changelog.md` only.
    float64; tensors and numpy arrays keep their dtype (and their autograd graph). Used for
    all inputs of the functional API and of `Particle`.
 
+### Fixed - review cleanup (T14, T15, P6)
+
+ - `scipy` backend: the autograd Functions of `special.sph_jn`, `sph_yn`, `sph_jn_der` and
+   `sph_yn_der` were `once_differentiable`. A double backward raised no error but dropped the
+   second derivative of the Bessel functions, so Hessians were wrong (e.g. d²q_sca/dr² =
+   8.2e-5 instead of 3.0e-4 for a core-shell sphere). The backward passes now use torch
+   operations on the autograd Functions themselves: j_n' through `sph_jn_der`, and
+   j_n'' = -(2/z) j_n' - (1 - n(n+1)/z²) j_n from the spherical Bessel equation (same for
+   y_n), so derivatives of any order are exact. Tests: `gradgradcheck` of the four functions,
+   and the scipy Hessian of a cross section equals the `pena` Hessian.
+ - torchgdm bridge: `rotation_x/y/z` built their matrices with `torch.as_tensor` from
+   tensors, which cuts the autograd graph; now `torch.stack` (same values, same default
+   dtype). The sphere tools checked `type(p) == pmd.Particle` with `assert`; now
+   `_require_sphere` / `_require_cylinder` raise `TypeError`. Because `pmd.Cylinder`
+   subclasses `pmd.Particle`, a cylinder given to a sphere tool gets a message that points
+   to the 2D tools.
+ - `multishell.mie_coefficients` computed `n_layers_rel = sqrt(eps_layers)` twice;
+   `_squeeze_dimensions` uses `isinstance` (accepts tensor subclasses).
+ - Not changed: `Particle` methods keep squeezing every axis of length 1, as documented in
+   the guide (changing it would change output shapes for existing code).
+
 ### Added - documentation for AI coding agents
 
 Modelled on torchgdm's agent documentation, so that agents (also small local models)

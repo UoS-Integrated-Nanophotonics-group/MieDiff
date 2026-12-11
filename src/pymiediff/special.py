@@ -73,6 +73,12 @@ def bessel2ndDer(n: torch.Tensor, z: torch.Tensor, bessel, **kwargs):
     return (1 / z**2) * ((n**2 - n - z**2) * bessel(n, z) + 2 * z * bessel(n + 1, z))
 
 
+def _sph_second_derivative(n, z, f, df):
+    """f''(z) of a spherical Bessel function from f and f' (torch ops, differentiable)."""
+    z = torch.where(z == 0, torch.full_like(z, 1e-10), z)
+    return -(2 / z) * df - (1 - n * (n + 1) / z**2) * f
+
+
 class _AutoDiffJn(torch.autograd.Function):
     @staticmethod
     def forward(n, z):
@@ -87,24 +93,12 @@ class _AutoDiffJn(torch.autograd.Function):
         ctx.save_for_backward(n, z, result)
 
     @staticmethod
-    @torch.autograd.function.once_differentiable  # todo: double diff support
     def backward(ctx, grad_result):
-        n, z, result = ctx.saved_tensors
-        n_np, z_np = n.detach().cpu().numpy(), z.detach().cpu().numpy()
-
-        # gradient of forward pass
-        dz = torch.from_numpy(spherical_jn(n_np, z_np, derivative=True)).to(z.device)
-
-        # apply chain rule
-        # torch convention: use conjugate!
-        # see: https://pytorch.org/docs/stable/notes/autograd.html#autograd-for-complex-numbers
-        grad_wrt_z = grad_result * dz.conj()
-
-        # differentiation wrt order `n` (int) is not allowed
-        grad_wrt_n = None
-
-        # return a gradient tensor for each input of "forward" (n, z)
-        return grad_wrt_n, grad_wrt_z
+        n, z, _ = ctx.saved_tensors
+        # derivative through the autograd Function of f', so that
+        # higher derivatives (Hessians, double backward) are exact
+        # torch convention for complex inputs: multiply by the conjugate
+        return None, grad_result * _AutoDiffdJn.apply(n, z).conj()
 
 
 # public API
@@ -143,24 +137,12 @@ class _AutoDiffdJn(torch.autograd.Function):
         ctx.save_for_backward(n, z, result)
 
     @staticmethod
-    @torch.autograd.function.once_differentiable  # todo: double diff support
     def backward(ctx, grad_result):
-        n, z, result = ctx.saved_tensors
-        n_np, z_np = n.detach().cpu().numpy(), z.detach().cpu().numpy()
-
-        # gradient of forward pass
-        ddz = torch.from_numpy(bessel2ndDer(n_np, z_np, spherical_jn)).to(z.device)
-
-        # apply chain rule
-        # torch convention: use conjugate!
-        # see: https://pytorch.org/docs/stable/notes/autograd.html#autograd-for-complex-numbers
-        grad_wrt_z = grad_result * ddz.conj()
-
-        # differentiation wrt order `n` (int) is not allowed
-        grad_wrt_n = None
-
-        # return a gradient tensor for each input of "forward" (n, z)
-        return grad_wrt_n, grad_wrt_z
+        n, z, d_result = ctx.saved_tensors
+        # second derivative from the spherical Bessel equation,
+        # f'' = -(2/z) f' - (1 - n(n+1)/z^2) f, with differentiable f and f'
+        f = _AutoDiffJn.apply(n, z)
+        return None, grad_result * _sph_second_derivative(n, z, f, d_result).conj()
 
 
 # public API
@@ -199,24 +181,12 @@ class _AutoDiffYn(torch.autograd.Function):
         ctx.save_for_backward(n, z, result)
 
     @staticmethod
-    @torch.autograd.function.once_differentiable  # todo: double diff support
     def backward(ctx, grad_result):
-        n, z, result = ctx.saved_tensors
-        n_np, z_np = n.detach().cpu().numpy(), z.detach().cpu().numpy()
-
-        # gradient of forward pass
-        dz = torch.from_numpy(spherical_yn(n_np, z_np, derivative=True)).to(z.device)
-
-        # apply chain rule
-        # torch convention: use conjugate!
-        # see: https://pytorch.org/docs/stable/notes/autograd.html#autograd-for-complex-numbers
-        grad_wrt_z = grad_result * dz.conj()
-
-        # differentiation wrt order `n` (int) is not allowed
-        grad_wrt_n = None
-
-        # return a gradient tensor for each input of "forward" (n, z)
-        return grad_wrt_n, grad_wrt_z
+        n, z, _ = ctx.saved_tensors
+        # derivative through the autograd Function of f', so that
+        # higher derivatives (Hessians, double backward) are exact
+        # torch convention for complex inputs: multiply by the conjugate
+        return None, grad_result * _AutoDiffdYn.apply(n, z).conj()
 
 
 # public API
@@ -255,24 +225,12 @@ class _AutoDiffdYn(torch.autograd.Function):
         ctx.save_for_backward(n, z, result)
 
     @staticmethod
-    @torch.autograd.function.once_differentiable  # todo: double diff support
     def backward(ctx, grad_result):
-        n, z, result = ctx.saved_tensors
-        n_np, z_np = n.detach().cpu().numpy(), z.detach().cpu().numpy()
-
-        # gradient of forward pass
-        ddz = torch.from_numpy(bessel2ndDer(n_np, z_np, spherical_yn)).to(z.device)
-
-        # apply chain rule
-        # torch convention: use conjugate!
-        # see: https://pytorch.org/docs/stable/notes/autograd.html#autograd-for-complex-numbers
-        grad_wrt_z = grad_result * ddz.conj()
-
-        # differentiation wrt order `n` (int) is not allowed
-        grad_wrt_n = None
-
-        # return a gradient tensor for each input of "forward" (n, z)
-        return grad_wrt_n, grad_wrt_z
+        n, z, d_result = ctx.saved_tensors
+        # second derivative from the spherical Bessel equation,
+        # f'' = -(2/z) f' - (1 - n(n+1)/z^2) f, with differentiable f and f'
+        f = _AutoDiffYn.apply(n, z)
+        return None, grad_result * _sph_second_derivative(n, z, f, d_result).conj()
 
 
 # public API

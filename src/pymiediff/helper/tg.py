@@ -296,7 +296,7 @@ def mie_ab_sphere_3d_AD(
     from torchgdm.env import EnvHomogeneous3D
 
     # --- preparation, tensor conversion
-    assert type(mie_particle) == pmd.Particle, "Requires pymiediff particle"
+    _require_sphere(mie_particle)
     device = mie_particle.device
 
     wavelengths = torch.as_tensor(wavelengths, dtype=_dtype_float(), device=device)
@@ -343,6 +343,31 @@ def mie_ab_sphere_3d_AD(
 
 
 # ------------- GPM extraction from pymiediff particle -------------
+def _stack_3x3(rows):
+    """3x3 matrix from 0-dim tensors, keeping the autograd graph."""
+    return torch.stack([torch.stack(row) for row in rows])
+
+
+def _require_sphere(obj):
+    """Raise TypeError unless ``obj`` is a (spherical) ``pymiediff.Particle``."""
+    if isinstance(obj, pmd.Cylinder):
+        raise TypeError(
+            "Requires a spherical pymiediff.Particle, got a pymiediff.Cylinder: "
+            "use the 2D tools (StructAutodiffMieEffPola2D, StructAutodiffMieGPM2D, "
+            "extract_GPM_cylinder_miediff, mie_ab_cylinder_2d_AD) for cylinders."
+        )
+    if not isinstance(obj, pmd.Particle):
+        raise TypeError(f"Requires a pymiediff.Particle, got {type(obj).__name__}.")
+
+
+def _require_cylinder(obj):
+    """Raise TypeError unless ``obj`` is a ``pymiediff.Cylinder``."""
+    if not isinstance(obj, pmd.Cylinder):
+        raise TypeError(
+            f"Requires a pymiediff.Cylinder, got {type(obj).__name__}: "
+            "use the 3D tools for spherical particles."
+        )
+
 def rotation_x(alpha, device="cpu", DTYPE_FLOAT=torch.float32):
     """Return clockwise 3D rotation matrix around x-axis.
 
@@ -363,12 +388,8 @@ def rotation_x(alpha, device="cpu", DTYPE_FLOAT=torch.float32):
     alpha = torch.as_tensor(alpha, dtype=DTYPE_FLOAT, device=device)
     s = torch.sin(alpha)
     c = torch.cos(alpha)
-    rot_x = torch.as_tensor(
-        [[1, 0, 0], [0, c, -s], [0, s, c]],
-        dtype=DTYPE_FLOAT,
-        device=device,
-    )
-    return rot_x
+    o, z = torch.ones_like(c), torch.zeros_like(c)
+    return _stack_3x3([[o, z, z], [z, c, -s], [z, s, c]])
 
 
 def rotation_y(alpha, device="cpu", DTYPE_FLOAT=torch.float32):
@@ -391,12 +412,8 @@ def rotation_y(alpha, device="cpu", DTYPE_FLOAT=torch.float32):
     alpha = torch.as_tensor(alpha, dtype=DTYPE_FLOAT, device=device)
     s = torch.sin(alpha)
     c = torch.cos(alpha)
-    rot_y = torch.as_tensor(
-        [[c, 0, s], [0, 1, 0], [-s, 0, c]],
-        dtype=DTYPE_FLOAT,
-        device=device,
-    )
-    return rot_y
+    o, z = torch.ones_like(c), torch.zeros_like(c)
+    return _stack_3x3([[c, z, s], [z, o, z], [-s, z, c]])
 
 
 def rotation_z(alpha, device="cpu", DTYPE_FLOAT=torch.float32):
@@ -419,12 +436,8 @@ def rotation_z(alpha, device="cpu", DTYPE_FLOAT=torch.float32):
     alpha = torch.as_tensor(alpha, dtype=DTYPE_FLOAT, device=device)
     s = torch.sin(alpha)
     c = torch.cos(alpha)
-    rot_z = torch.as_tensor(
-        [[c, -s, 0], [s, c, 0], [0, 0, 1]],
-        dtype=DTYPE_FLOAT,
-        device=device,
-    )
-    return rot_z
+    o, z = torch.ones_like(c), torch.zeros_like(c)
+    return _stack_3x3([[c, -s, z], [s, c, z], [z, z, o]])
 
 
 def setup_plane_waves_configs(n_angles, inc_planes=["xz", "xy"]):
@@ -687,7 +700,7 @@ def extract_GPM_sphere_miediff(
     kwargs = _gpm_fit_defaults_autodiff(extract_gpm_from_fields, kwargs)
 
     # --- preparation, tensor conversion
-    assert type(mie_particle) == pmd.Particle, "Requires pymiediff particle"
+    _require_sphere(mie_particle)
     device = mie_particle.device
 
     wavelengths = torch.as_tensor(wavelengths, dtype=_dtype_float(), device=device)
@@ -871,7 +884,7 @@ def mie_ab_cylinder_2d_AD(
         ``a_n``, ``b_n``, ``environment``, ``n_env``, ``device``,
         ``r_enclosing`` and ``wavelengths``.
     """
-    assert isinstance(cylinder, pmd.Cylinder), "Requires a pymiediff.Cylinder"
+    _require_cylinder(cylinder)
     device = cylinder.device
     wavelengths = torch.atleast_1d(torch.as_tensor(wavelengths, dtype=_dtype_float(), device=device))
     k0 = 2 * torch.pi / wavelengths
@@ -903,9 +916,7 @@ def _rotation_y(alpha, dtype=torch.float64, device="cpu"):
     a = torch.as_tensor(alpha, dtype=dtype, device=device)
     c, s_ = torch.cos(a), torch.sin(a)
     z, o = torch.zeros_like(a), torch.ones_like(a)
-    return torch.stack(
-        [torch.stack([c, z, -s_]), torch.stack([z, o, z]), torch.stack([s_, z, c])]
-    )
+    return _stack_3x3([[c, z, -s_], [z, o, z], [s_, z, c]])
 
 
 def _eval_mie_cylinder_all_configs(cylinder, angles, k0, r_probe, r_gpm, n_max=None,
@@ -1026,7 +1037,7 @@ def extract_GPM_cylinder_miediff(
     extract_gpm_from_fields = _import_gpm_tool("extract_gpm_from_fields")
     kwargs = _gpm_fit_defaults_autodiff(extract_gpm_from_fields, kwargs)
 
-    assert isinstance(cylinder, pmd.Cylinder), "Requires a pymiediff.Cylinder"
+    _require_cylinder(cylinder)
     device = cylinder.device
     wavelengths = torch.atleast_1d(torch.as_tensor(wavelengths, dtype=_dtype_float(), device=device))
     k0 = 2 * torch.pi / wavelengths
@@ -1408,7 +1419,7 @@ if _tg_available is not None:
             from torchgdm.tools.misc import get_default_device
 
             # --- preparation, tensor conversion
-            assert type(mie_particle) == pmd.Particle, "Requires pymiediff particle"
+            _require_sphere(mie_particle)
             self.device = mie_particle.device
 
             if verbose:
@@ -1668,7 +1679,7 @@ if _tg_available is not None:
             ``b_0 = a_1`` of pymiediff, so the magnetic terms may be read
             either way).
             """
-            assert isinstance(cylinder, pmd.Cylinder), "Requires a pymiediff.Cylinder"
+            _require_cylinder(cylinder)
             self.device = cylinder.device
             if verbose:
                 t0 = time.time()

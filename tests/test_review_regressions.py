@@ -594,6 +594,68 @@ def test_truncation_criterion_aliases():
     assert old == pmd.helper.get_truncation_criterion_pena2009(*args)
 
 
+# --- T15: scipy backend supports second derivatives -----------------------------
+@pytest.mark.parametrize(
+    "func", [special.sph_jn, special.sph_yn, special.sph_jn_der, special.sph_yn_der]
+)
+def test_scipy_bessel_double_backward(func):
+    z = torch.tensor(
+        [0.7 + 0.2j, 3.1 - 0.05j, 12.0 + 0.5j], dtype=torch.complex128, requires_grad=True
+    )
+    assert torch.autograd.gradgradcheck(lambda z_: func(4, z_), (z,))
+
+
+def test_scipy_backend_hessian_equals_pena():
+    # once_differentiable dropped the second derivative of the Bessel functions
+    # without an error: the scipy Hessian was wrong (e.g. 8.2e-5 instead of 3.0e-4)
+    k0 = torch.tensor([2 * torch.pi / 600.0], dtype=torch.float64)
+    eps = torch.tensor([[[4.0 + 0.1j], [2.25 + 0j]]], dtype=torch.complex128)
+
+    def hessian_row(backend):
+        r = torch.tensor([[80.0, 120.0]], dtype=torch.float64, requires_grad=True)
+        q = pmd.multishell.cross_sections(k0, r_layers=r, eps_layers=eps, backend=backend)
+        (g,) = torch.autograd.grad(q["q_sca"].sum(), r, create_graph=True)
+        return torch.autograd.grad(g[0, 0], r)[0]
+
+    torch.testing.assert_close(hessian_row("scipy"), hessian_row("pena"), rtol=1e-8, atol=0)
+
+
+# --- T14: torchgdm bridge rotations and type checks ----------------------------
+def test_tg_rotations_differentiable_and_unchanged():
+    from pymiediff.helper import tg as pmd_tg
+
+    a = torch.tensor(0.3, dtype=torch.float64)
+    c, s = torch.cos(a), torch.sin(a)
+    expected = {
+        pmd_tg.rotation_x: [[1, 0, 0], [0, c, -s], [0, s, c]],
+        pmd_tg.rotation_y: [[c, 0, s], [0, 1, 0], [-s, 0, c]],
+        pmd_tg.rotation_z: [[c, -s, 0], [s, c, 0], [0, 0, 1]],
+    }
+    for rot, ref in expected.items():
+        ref = torch.tensor([[float(v) for v in row] for row in ref], dtype=torch.float64)
+        torch.testing.assert_close(rot(a, DTYPE_FLOAT=torch.float64), ref)
+        assert rot(0.3).dtype == torch.float32  # default unchanged
+        a_req = a.clone().requires_grad_(True)
+        assert torch.autograd.gradcheck(
+            lambda x: rot(x, DTYPE_FLOAT=torch.float64), (a_req,)
+        )
+
+
+def test_tg_particle_type_checks():
+    from pymiediff.helper import tg as pmd_tg
+
+    sphere = pmd.Particle(r_layers=[50.0], mat_layers=[4.0])
+    cyl = pmd.Cylinder(r_layers=[50.0], mat_layers=[4.0])
+    pmd_tg._require_sphere(sphere)
+    pmd_tg._require_cylinder(cyl)
+    with pytest.raises(TypeError, match="2D tools"):
+        pmd_tg._require_sphere(cyl)  # Cylinder subclasses Particle
+    with pytest.raises(TypeError, match="pymiediff.Cylinder"):
+        pmd_tg._require_cylinder(sphere)
+    with pytest.raises(TypeError):
+        pmd_tg._require_sphere("not a particle")
+
+
 # --- P2: memory-light, chunked near fields ------------------------------------
 def _nf_setup():
     k0 = 2 * torch.pi / torch.linspace(450.0, 800.0, 4, dtype=torch.float64)

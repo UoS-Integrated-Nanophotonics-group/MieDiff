@@ -19,7 +19,7 @@ converged to machine precision; there is nothing to tune.
 |---|---|---|
 | `"pena"` (default) | any number | stable log-derivative recurrences (Peña & Pal 2009), accurate for large and strongly absorbing particles; all observables and gradients |
 | `"torch"` | 1 or 2 | same external coefficients as `pena`; adds internal coefficients (`return_internal=True`) |
-| `"scipy"` | 1 or 2 | reference using scipy's Bessel functions, CPU only; for cross-checks, not for gradients |
+| `"scipy"` | 1 or 2 | reference using scipy's Bessel functions, CPU only, slow; for cross-checks |
 
 Keep the default unless you need internal coefficients. `backend=`, `precision=` and
 `n_max=` are arguments of the methods and functions

@@ -9,7 +9,7 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
 
  - **infinite cylinders** (2D Mie theory): `pmd.Cylinder` and `pmd.cylinder`
    (Mie coefficients, cross sections per unit length, angular scattering, near fields) for homogeneous,
-   core-shell and multilayer cylinders at normal incidence, both polarizations, differentiable, batched and on GPU.
+   core-shell and multilayer cylinders, both polarizations, differentiable, batched and on GPU.
    New gallery example `ex_12_cylinders`.
  - **cylinders in torchgdm 2D simulations**: `pmd.helper.tg.StructAutodiffMieEffPola2D` (line
    dipoles) and `StructAutodiffMieGPM2D` (all orders) turn a `pmd.Cylinder` into a torchgdm 2D
@@ -35,6 +35,11 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
  - Python numbers and lists as inputs (e.g. `eps_env=1.77`, `r_layers=[80.3]`) were converted
    to single precision, which limited results to ~1e-8 relative accuracy. They are now
    double precision.
+ - `backend="scipy"`: second derivatives (Hessians, gradients of gradients) were silently
+   wrong. They are now exact, like with the other backends.
+ - torchgdm bridge: `rotation_x/y/z` are differentiable with respect to the angle; passing a
+   cylinder to a sphere function (or the reverse) raises a `TypeError` that names the right
+   tool.
 
 ### Changed
 

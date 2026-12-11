@@ -671,9 +671,9 @@ class TestTorchGDM2DCylinders(unittest.TestCase):
         wl = torch.tensor([600.0])
         sphere = _make_particle()
         cyl = pmd.Cylinder(r_layers=[70.0], eps_layers=[4.0], mat_env=1.0)
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(TypeError, "pymiediff.Cylinder"):
             pmd.helper.tg.StructAutodiffMieEffPola2D(sphere, wl, verbose=False)
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(TypeError, "2D tools"):
             pmd.helper.tg.StructAutodiffMieEffPola3D(cyl, wl, verbose=False)
 
     def test_gpm_2d_matches_mie(self):

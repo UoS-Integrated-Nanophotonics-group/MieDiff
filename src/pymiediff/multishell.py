@@ -746,7 +746,7 @@ def mie_coefficients(
         log-derivative (Peña/Yang) recurrences; ``"torch"`` falls back to
         torch-native spherical Bessel functions only for
         ``return_internal=True`` (homogeneous/core-shell only). ``"scipy"``
-        uses scipy Bessel functions (reference, CPU, first derivatives only).
+        uses scipy Bessel functions (reference, CPU only).
     precision : {"single", "double"}, default="double"
         Precision for torch-based recurrences.
     which_jn : {"recurrence", "ratios"}, default="recurrence"
@@ -780,7 +780,6 @@ def mie_coefficients(
         eps_layers=eps_layers,
         eps_env=eps_env,
     )
-    n_layers_rel = eps_layers**0.5
 
     # compatibility aliases for legacy outputs and non-pena backends
     r_c = r_layers[:, 0].unsqueeze(-1).broadcast_to(r_layers.shape[0], k0.shape[1])
