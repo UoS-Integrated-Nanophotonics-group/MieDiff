@@ -16,3 +16,8 @@ doc/build/*
 testing/Tandem/*.pt
 testing/Tandem/*.txt
 testing/Tandem/*.npy
+# build output and local editor / agent folders
+dist/
+.vscode/
+.continue/
+.pi/
