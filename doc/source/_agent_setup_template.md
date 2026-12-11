@@ -2,7 +2,7 @@
 
 You are an AI coding agent. Follow these steps literally to install pymiediff (a
 differentiable PyTorch library for Mie scattering by spherical, core-shell and
-multilayer particles) and its agent skill, then help your user with calculations.
+multilayer particles and infinite cylinders) and its agent skill, then help your user with calculations.
 Documentation: @DOCS_URL@
 
 ## What this setup changes
@@ -109,8 +109,8 @@ For one project only, use the project's skill directory instead (Claude Code:
 
 ```markdown
 ## pymiediff
-For Mie scattering by spherical (core-shell, multilayer) particles use the Python
-package pymiediff (installed in PY). Before writing code, read
+For Mie scattering by spherical (core-shell, multilayer) particles or infinite
+cylinders (wires, fibers) use the Python package pymiediff (installed in PY). Before writing code, read
 `PY -m pymiediff.guide` and the topic you need (`PY -m pymiediff.guide topics`);
 look up signatures with `PY -m pymiediff.guide api <name>`. Functions take
 k0 = 2 pi / wavelength, lengths in nm; numbers in `Particle` are refractive indices,

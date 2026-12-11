@@ -4,7 +4,7 @@ The complete list of changes from v0.13 on, with measured accuracies and migrati
 For a short summary of each version see `changelog.md` (documentation page "changelog").
 Versions up to v0.12 are listed in `changelog.md` only.
 
-## [v0.15] - unreleased
+## [v0.15] - 2026-12-11
 
 ### Added - infinite cylinders (2D Mie theory, roadmap phases F1, F2 and F3)
 

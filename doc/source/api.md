@@ -23,4 +23,5 @@ shim and re-exports `pymiediff.multishell`.
 
 Current limitation:
 - for `backend="pena"`, only external coefficients `a_n` and `b_n` are
-  implemented in this phase; `return_internal=True` is not available yet.
+  implemented; for internal coefficients (`return_internal=True`, homogeneous
+  and core-shell particles) use `backend="torch"`.

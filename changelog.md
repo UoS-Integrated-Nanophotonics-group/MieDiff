@@ -3,7 +3,7 @@
 Short summary of the most important changes. The complete list with technical details (from
 v0.13 on) is in `changelog_technical.md` (documentation page "changelog - technical details").
 
-## [v0.15] - unreleased
+## [v0.15] - 2026-12-11
 
 ### Added
 
@@ -30,14 +30,14 @@ v0.13 on) is in `changelog_technical.md` (documentation page "changelog - techni
 
 ### Fixed
 
+ - core-shell and multilayer spheres: wrong results (all orders, e.g. 70 % in the scattering
+   efficiency) when a lossless layer has m·k·r exactly a multiple of π, which round inputs hit
+   easily (shell n = 1.5, r = 300 nm, λ = 450 nm in vacuum). Fixed in the default solver.
  - torchgdm bridge: the models follow `tg.set_precision("double")` (they were always built in
    single precision, which a double-precision simulation refuses).
  - Python numbers and lists as inputs (e.g. `eps_env=1.77`, `r_layers=[80.3]`) were converted
    to single precision, which limited results to ~1e-8 relative accuracy. They are now
    double precision.
- - core-shell and multilayer spheres: wrong results (all orders, e.g. 70 % in the scattering
-   efficiency) when a lossless layer has m·k·r exactly a multiple of π, which round inputs hit
-   easily (shell n = 1.5, r = 300 nm, λ = 450 nm in vacuum). Fixed in the default solver.
  - `backend="scipy"` near fields now use scipy's Bessel functions throughout (they were partly
    computed with the torch functions, so they were no independent check).
  - `backend="scipy"`: second derivatives (Hessians, gradients of gradients) were silently

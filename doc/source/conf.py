@@ -123,8 +123,9 @@ def _write_llms_txt(app, exception):
         "# pymiediff {}".format(pymiediff.__version__),
         "",
         "> Differentiable Mie theory in PyTorch: cross sections, multipoles, angular "
-        "scattering and near fields of homogeneous, core-shell and multilayer spheres, "
-        "with automatic differentiation, vectorized, on CPU and GPU.",
+        "scattering and near fields of homogeneous, core-shell and multilayer spheres "
+        "and infinite cylinders, with automatic differentiation, vectorized, on CPU "
+        "and GPU.",
         "",
         "The same guide ships with the package: `python -m pymiediff.guide` "
         "(it matches the installed version).",

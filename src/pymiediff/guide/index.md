@@ -25,6 +25,10 @@ pmd.Particle(r_layers, mat_layers, mat_env)       one particle: radii + material
 
 pmd.multishell.cross_sections(k0, r_layers, eps_layers, eps_env)   the same for a
       batch of many particles at once (functional API, permittivities)
+
+pmd.Cylinder(r_layers, mat_layers, mat_env)       infinite cylinder, axis along y: the
+      same methods; results per unit length, two polarizations (keys *_par, *_perp);
+      batches: pmd.cylinder.cross_sections(...) (topic `cylinders`)
 ```
 
 All functions take the **vacuum wavenumber** `k0 = 2 * pi / wavelength` (rad/nm),

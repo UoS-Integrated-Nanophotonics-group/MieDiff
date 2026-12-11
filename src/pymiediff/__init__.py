@@ -119,7 +119,7 @@ New here, or a coding agent? Read the offline guide of the installed version:
 
 __name__ = "pymiediff"
 __version__ = "0.15"
-__date__ = "12/09/2026"  # MM/DD/YYY
+__date__ = "12/11/2026"  # MM/DD/YYY
 __license__ = "GPL3"
 __status__ = "alpha"
 
